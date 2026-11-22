@@ -62,6 +62,21 @@ pub fn downlink_card(root: &mut RootView, cx: &mut Context<RootView>) -> AnyElem
             .detach();
         }));
 
+    // — очистка поля ввода правок (PRP 19.11.26 шаг 1): сброс Textarea и
+    // стейта downlink; отчёт и undo-историю не трогаем. disabled при пустом.
+    let can_clear = !root.main.downlink.response.trim().is_empty();
+    let clear_btn = Button::new("downlink_clear")
+        .label("Очистить")
+        .disabled(!can_clear)
+        .on_click(cx.listener(|root, _, window, cx| {
+            root.main
+                .response
+                .update(cx, |state, cx| state.set_value("", window, cx));
+            root.main.downlink.response.clear();
+            log::info!("downlink: поле правок очищено вручную");
+            cx.notify();
+        }));
+
     let undo_btn = Button::new("downlink_undo")
         .label("Откатить последний патч")
         .disabled(!can_undo)
@@ -209,7 +224,15 @@ pub fn downlink_card(root: &mut RootView, cx: &mut Context<RootView>) -> AnyElem
                 .overflow_hidden()
                 .child(Textarea::new(&root.main.response).h_full()),
         )
-        .child(h_flex().gap_2().items_center().child(apply_btn).child(undo_btn).children(hint))
+        .child(
+            h_flex()
+                .gap_2()
+                .items_center()
+                .child(apply_btn)
+                .child(clear_btn)
+                .child(undo_btn)
+                .children(hint),
+        )
         .children(report_block)
         .into_any_element()
 }

@@ -8,8 +8,10 @@
 /// Ошибка поиска якоря.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AnchorError {
-    /// Совпадений 0.
-    NotFound,
+    /// Совпадений 0. `hint` — ближайшее окно файла и первое расхождение
+    /// строк (PRP 19.11.26 шаг 5): сразу видно, что SEARCH выдан по другой
+    /// версии файла. None — SEARCH пуст или сравнивать нечего.
+    NotFound { hint: Option<String> },
     /// Совпадений больше одного — нужен более длинный фрагмент.
     Ambiguous { count: usize },
 }
@@ -17,7 +19,10 @@ pub enum AnchorError {
 impl AnchorError {
     pub fn reason(&self) -> String {
         match self {
-            AnchorError::NotFound => "SEARCH не найден в файле".to_string(),
+            AnchorError::NotFound { hint } => match hint {
+                Some(h) => format!("SEARCH не найден в файле ({h})"),
+                None => "SEARCH не найден в файле".to_string(),
+            },
             AnchorError::Ambiguous { count } => {
                 format!("SEARCH встречается {count} раз — нужен более длинный уникальный фрагмент")
             }
@@ -32,7 +37,7 @@ pub fn apply_edit(content: &str, search: &str, replace: &str) -> Result<String, 
     let replace_n = replace.replace("\r\n", "\n");
 
     if search_n.is_empty() {
-        return Err(AnchorError::NotFound);
+        return Err(AnchorError::NotFound { hint: None });
     }
 
     // Уровень 1: точное совпадение.
@@ -49,7 +54,13 @@ pub fn apply_edit(content: &str, search: &str, replace: &str) -> Result<String, 
     // строки после неё (иначе построчный матчинг этот хвост не находит).
     let search_lines = line_split(&search_n);
     if search_lines.len() > lines.len() {
-        return Err(AnchorError::NotFound);
+        return Err(AnchorError::NotFound {
+            hint: Some(format!(
+                "SEARCH содержит {} строк — в файле {}",
+                search_lines.len(),
+                lines.len()
+            )),
+        });
     }
 
     // Уровень 2: построчный trim_end.
@@ -85,7 +96,66 @@ pub fn apply_edit(content: &str, search: &str, replace: &str) -> Result<String, 
         return Err(AnchorError::Ambiguous { count: hits3.len() });
     }
 
-    Err(AnchorError::NotFound)
+    Err(AnchorError::NotFound {
+        hint: diff_hint(&content_n, &search_n),
+    })
+}
+
+/// Подсказка-дифф при NotFound (PRP 19.11.26 шаг 5): лучшее окно файла по
+/// числу строк SEARCH, совпавших с trim_end, и первое расхождение в нём.
+/// Ни одна строка не совпала — показывается первая строка SEARCH (обычно
+/// значит, что SEARCH выдан по совсем другой версии файла).
+fn diff_hint(content_n: &str, search_n: &str) -> Option<String> {
+    let lines: Vec<&str> = content_n.split('\n').collect();
+    let search_lines = line_split(search_n);
+    let first_search = search_lines.first()?;
+
+    let mut best_start = 0usize;
+    let mut best_score = 0usize;
+    if search_lines.len() <= lines.len() {
+        for start in 0..=(lines.len() - search_lines.len()) {
+            let score = lines[start..start + search_lines.len()]
+                .iter()
+                .zip(&search_lines)
+                .filter(|(a, b)| a.trim_end() == b.trim_end())
+                .count();
+            if score > best_score {
+                best_score = score;
+                best_start = start;
+            }
+        }
+    }
+    if best_score == 0 {
+        return Some(format!(
+            "ни одна строка SEARCH не совпадает с файлом (первая строка SEARCH: «{}»)",
+            truncate_line(first_search, 120),
+        ));
+    }
+    for (i, sl) in search_lines.iter().enumerate() {
+        let cl = lines[best_start + i];
+        if cl.trim_end() != sl.trim_end() {
+            return Some(format!(
+                "ближайшее совпадение со строки файла {} ({} из {} строк SEARCH совпали); \
+                 первое расхождение — файл: «{}», SEARCH: «{}»",
+                best_start + i + 1,
+                best_score,
+                search_lines.len(),
+                truncate_line(cl, 120),
+                truncate_line(sl, 120),
+            ));
+        }
+    }
+    None
+}
+
+/// Обрезка строки для подсказки (по символам, не байтам — пути/кириллица).
+fn truncate_line(line: &str, max: usize) -> String {
+    let t = line.trim_end();
+    if t.chars().count() <= max {
+        t.to_string()
+    } else {
+        format!("{}…", t.chars().take(max).collect::<String>())
+    }
 }
 
 /// Все позиции вхождений `needle` в `hay`.

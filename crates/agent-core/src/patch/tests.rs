@@ -146,7 +146,33 @@ fn anchor_level3_relative_indentation() {
 #[test]
 fn anchor_not_found() {
     let err = apply_edit("abc", "nope", "x").unwrap_err();
-    assert_eq!(err, super::anchors::AnchorError::NotFound);
+    assert!(matches!(
+        err,
+        super::anchors::AnchorError::NotFound { .. }
+    ));
+}
+
+/// Подсказка-дифф при NotFound (PRP 19.11.26 шаг 5): показывает ближайшее
+/// окно файла и первое расхождение — сценарий «SEARCH выдан по другой
+/// версии файла» (реальный кейс yaml king_orch_3).
+#[test]
+fn anchor_not_found_hint_shows_mismatch() {
+    let content = "- id: call_synthesizer\n  type: llm_worker\n  agent: synthesizer\n  inject_response:\n  - decomposer\n  - soma_translator\n";
+    let search = "- id: call_synthesizer\n  type: llm_worker\n  agent: synthesizer\n  task: Выбери стартовую мишень.\n  inject_response:\n  - decomposer\n  - soma_translator\n";
+    let err = apply_edit(content, search, "x").unwrap_err();
+    let reason = err.reason();
+    assert!(
+        reason.contains("первое расхождение"),
+        "нет подсказки-диффа: {reason}"
+    );
+    assert!(
+        reason.contains("стартовую"),
+        "подсказка не показывает строку SEARCH: {reason}"
+    );
+    assert!(
+        reason.contains("inject_response"),
+        "подсказка не показывает строку файла: {reason}"
+    );
 }
 
 #[test]

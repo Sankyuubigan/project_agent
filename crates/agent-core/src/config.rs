@@ -9,14 +9,15 @@ use serde::{Deserialize, Serialize};
 /// Имя файла конфига рядом с exe.
 const CONFIG_NAME: &str = "config.json";
 
-/// Движок интерфейса приложения (PRP 14.11.26 «GPUI-фронтенд»).
+/// Движок интерфейса приложения (PRP 14.11.26 «GPUI-фронтенд»; дефолт gpui —
+/// решение владельца 19.11.26, баг «открывается egui по умолчанию»).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum UiBackend {
-    /// Текущий фронтенд: окно Tauri + egui через tauri-plugin-egui.
-    #[default]
+    /// Альтернативный фронтенд: окно Tauri + egui через tauri-plugin-egui.
     #[serde(rename = "egui")]
     Egui,
-    /// Экспериментальный: нативное окно gpui-kit, Tauri не инициализируется.
+    /// Дефолтный фронтенд: нативное окно gpui-kit, Tauri не инициализируется.
+    #[default]
     #[serde(rename = "gpui")]
     Gpui,
 }
@@ -44,8 +45,8 @@ pub struct AppConfig {
     /// (машина владельца, см. `tree::repomap::DEFAULT_TOOL`).
     #[serde(default)]
     pub repomap_tool: Option<String>,
-    /// Движок интерфейса: egui (дефолт) или gpui (экспериментальный). Меняется
-    /// во вкладке «Настройки» + «Сохранить и перезапустить».
+    /// Движок интерфейса: gpui (дефолт) или egui. Меняется во вкладке
+    /// «Настройки» + «Сохранить и перезапустить».
     #[serde(default)]
     pub ui_backend: UiBackend,
 }
@@ -127,8 +128,8 @@ mod tests {
     }
 
     #[test]
-    fn old_config_without_backend_defaults_to_egui() {
-        // Конфиг версии без ui_backend: поле отсутствует — дефолт egui, остальные
+    fn old_config_without_backend_defaults_to_gpui() {
+        // Конфиг версии без ui_backend: поле отсутствует — дефолт gpui, остальные
         // значения не теряются (serde(default), молчаливых подмен нет).
         let dir = tempdir().unwrap();
         std::fs::write(
@@ -137,7 +138,7 @@ mod tests {
         )
         .unwrap();
         let cfg = load(dir.path());
-        assert_eq!(cfg.ui_backend, UiBackend::Egui);
+        assert_eq!(cfg.ui_backend, UiBackend::Gpui);
         assert_eq!(cfg.last_project_dir.as_deref(), Some("D:/tmp/proj"));
     }
 
