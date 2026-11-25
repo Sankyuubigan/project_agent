@@ -1,0 +1,28 @@
+{
+  "MSG": {
+    "SAVE_SESSION": "aiss/save-session",
+    "SAVE_RESPONSE_MD": "aiss/save-response-md",
+    "CAPTURE_DATA": "aiss/capture-data",
+    "SEARCH": "aiss/search",
+    "ADD_ACCOUNT": "aiss/add-account",
+    "REMOVE_ACCOUNT": "aiss/remove-account",
+    "LIST_ACCOUNTS": "aiss/list-accounts",
+    "DOWNLOAD_FILE": "aiss/download-file",
+    "DOWNLOAD_BY_ID": "aiss/download-by-id",
+    "LOG": "aiss/log",
+    "GET_LOGS": "aiss/get-logs",
+    "CLEAR_LOGS": "aiss/clear-logs"
+  },
+  "STORAGE_KEYS": {
+    "ACCOUNTS": "accounts",
+    "LOGS": "logs",
+    "CAPTURE_STATUS": "captureStatus",
+    "LAST_CAPTURE": "lastCapture",
+    "DEBUG": "debugMode",
+    "CLIENT_ID": "oauthClientId"
+  },
+  "SCOPES": {
+    "DRIVE_READONLY": "https://www.googleapis.com/auth/drive.readonly",
+    "USERINFO_EMAIL": "https://www.googleapis.com/auth/userinfo.email"
+  }
+}

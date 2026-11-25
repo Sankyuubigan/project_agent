@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <nav>
+    <button type="button" data-tab="save" class="active">Сохранение</button>
+    <button type="button" data-tab="search">Поиск</button>
+    <button type="button" data-tab="logs">Логи</button>
+    <button type="button" data-tab="settings">Настройки</button>
+  </nav>
+  <main>
+    <section id="tab-save">
+      <pre id="save-status" class="status">Читаю статус…</pre>
+      <label class="row">
+        <input type="checkbox" id="debug-toggle">
+        <span>Debug-режим (писать в лог перехваченные запросы)</span>
+      </label>
+      <button type="button" id="save-now" class="primary">Сохранить сейчас (текущий чат)</button>
+      <div id="save-result" class="result" hidden></div>
+      <p class="hint">Кнопка «Сохранить сессию» находится на самой странице AI Studio, справа внизу.</p>
+    </section>
+
+    <section id="tab-search" hidden>
+      <div id="accounts" class="accounts"></div>
+      <button type="button" id="add-account" class="primary">+ аккаунт</button>
+      <div class="row">
+        <input type="text" id="search-name" placeholder="точное имя файла / чата">
+        <button type="button" id="do-search">Найти</button>
+      </div>
+      <div id="search-result" class="result" hidden></div>
+    </section>
+
+    <section id="tab-logs" hidden>
+      <div id="logs-list" class="logs"></div>
+      <button type="button" id="clear-logs">Очистить логи</button>
+    </section>
+
+    <section id="tab-settings" hidden>
+      <label for="client-id">OAuth Client ID (Google Cloud Console — инструкция в docs/SETUP.md):</label>
+      <input type="text" id="client-id" placeholder="1234567890-xxxx.apps.googleusercontent.com">
+      <button type="button" id="save-client-id" class="primary">Сохранить Client ID</button>
+      <div id="settings-result" class="result" hidden></div>
+      <p class="hint">ID этого расширения (нужен при создании OAuth-клиента): <code id="ext-id"></code></p>
+    </section>
+  </main>
+  <script type="module" src="popup.js"></script>
+</body>
+</html>

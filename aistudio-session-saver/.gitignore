@@ -1,0 +1,9 @@
+# Служебное / регенерируемое — не в git
+.codemap/
+temp/
+tasks/
+*.log
+
+# OS / редакторы
+.DS_Store
+Thumbs.db
