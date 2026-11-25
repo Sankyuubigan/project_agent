@@ -171,6 +171,17 @@ fn push_dir(
             is_selectable(&scan.files[i].status) && checked.contains(&scan.files[i].rel_path)
         })
         .count();
+    // Сумма токенов по ОТМЕЧЕННЫМ selectable-файлам под папкой (агрегат, без
+    // капа — в отличие от файла). Нет отмеченных/данных → None (как у файла).
+    let sum: usize = node
+        .desc_files
+        .iter()
+        .filter(|&&i| {
+            is_selectable(&scan.files[i].status) && checked.contains(&scan.files[i].rel_path)
+        })
+        .filter_map(|&i| tokens.get(&scan.files[i].rel_path))
+        .sum();
+    let tokens_text = (sum > 0).then(|| format!("{} ткн", spaced(sum)));
     // Строка папки: pre-order — папка, затем её содержимое.
     rows.push(RowData {
         rel: rel.clone(),
@@ -182,7 +193,7 @@ fn push_dir(
         total,
         note: "",
         note_is_error: false,
-        tokens: None,
+        tokens: tokens_text,
         has_children: !node.dirs.is_empty() || !node.files.is_empty(),
         expanded: expanded.contains(&rel),
     });
@@ -349,5 +360,24 @@ mod tests {
         let rows = build_rows(Some(&s), &HashSet::new(), &tokens, &expanded);
         assert_eq!(rows[3].tokens.as_deref(), Some("> 50 000 ткн"));
         assert_eq!(rows[1].tokens.as_deref(), Some("1 234 ткн"));
+    }
+
+    #[test]
+    fn dir_tokens_sum_over_marked() {
+        let s = scan();
+        let mut tokens = HashMap::new();
+        tokens.insert("a.rs".to_string(), 500usize);
+        tokens.insert("dir/b.rs".to_string(), 1234usize);
+        // c.bin бинарный (не selectable) — 9999 не должен попасть в сумму.
+        tokens.insert("dir/c.bin".to_string(), 9999usize);
+        // Отмечен только b.rs внутри dir/ (a.rs в корне не влияет на папку).
+        let checked: HashSet<String> = ["dir/b.rs".to_string()].into_iter().collect();
+        let expanded: HashSet<String> = ["dir/".to_string()].into_iter().collect();
+        let rows = build_rows(Some(&s), &checked, &tokens, &expanded);
+        // Папка dir/: сумма по отмеченному b.rs = 1 234 (c.bin вне счёта).
+        assert_eq!(rows[0].tokens.as_deref(), Some("1 234 ткн"));
+        // Ничего не отмечено → надписи нет.
+        let none = build_rows(Some(&s), &HashSet::new(), &tokens, &expanded);
+        assert_eq!(none[0].tokens, None);
     }
 }

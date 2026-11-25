@@ -6,12 +6,12 @@
 
 use std::path::Path;
 
-use my_gpui_kit::component::checkbox::Checkbox;
 use my_gpui_kit::component::input::Textarea;
 use my_gpui_kit::component::{ActiveTheme, Disableable, h_flex, button::{Button, ButtonVariants}};
 use my_gpui_kit::{
-    AnyElement, AppCard, Context, InteractiveElement as _, IntoElement, ParentElement as _,
-    PathPromptOptions, SharedString, StatefulInteractiveElement as _, Styled as _, div, px,
+    AnyElement, AppCard, Checkbox, Context, InteractiveElement as _, IntoElement,
+    ParentElement as _, PathPromptOptions, SharedString, StatefulInteractiveElement as _,
+    Styled as _, div, px,
 };
 
 use super::downlink_state::{DownlinkState, Report};

@@ -10,14 +10,13 @@ use std::sync::Arc;
 
 use agent_core::tree::prompt::{CHANGES_FILE, PLAN_FILE};
 
-use my_gpui_kit::component::checkbox::Checkbox;
 use my_gpui_kit::component::list::ListItem;
 use my_gpui_kit::component::radio::RadioGroup;
 use my_gpui_kit::component::resizable::{h_resizable, v_resizable};
 use my_gpui_kit::component::tree::tree;
 use my_gpui_kit::component::{ActiveTheme, button::{Button, ButtonVariants}, h_flex, v_flex};
 use my_gpui_kit::{
-    AnyElement, App, AppCard, Context, ElementId, IntoElement, ParentElement as _,
+    AnyElement, App, AppCard, Checkbox, Context, ElementId, IntoElement, ParentElement as _,
     PathPromptOptions, SharedString, Styled as _, WeakEntity, div, px,
 };
 
@@ -165,10 +164,24 @@ fn uplink_card(
     let structure_radio = RadioGroup::horizontal("structure_mode")
         .children(["отмеченным", "всем файлам"])
         .selected_index(Some(if root.main.uplink.structure_all { 1 } else { 0 }))
+        // Паритет egui add_enabled_ui: радио активно только при «Включить структуру».
+        .disabled(!root.main.uplink.structure_checked)
         .on_change(cx.listener(|root, idx: &usize, _, cx| {
             root.main.uplink.structure_all = *idx == 1;
             cx.notify();
         }));
+    // Вложенная строка «по: …» с отступом (паритет egui options.rs) — радио
+    // НЕ на одном уровне с глобальными чекбоксами, а под «Включить структуру».
+    let structure_row = h_flex()
+        .gap_2()
+        .pl(px(16.0))
+        .items_center()
+        .child(
+            div()
+                .text_color(cx.theme().muted_foreground)
+                .child(SharedString::from("по:")),
+        )
+        .child(structure_radio);
 
     // Слот инструкции: чекбокс + строка-хинт (ошибка красным / счётчик символов).
     let changes_hint = if root.main.uplink.changes.checked {
@@ -251,9 +264,6 @@ fn uplink_card(
                 let cascade = Checkbox::new(SharedString::from(format!("cb_{}", row.rel)))
                     .checked(row.checked)
                     .on_click(move |checked: &bool, _w, cx: &mut App| {
-                        // Не «всплывать» в строку: клик по чекбоксу не должен
-                        // тогглить раскрытие папки.
-                        cx.stop_propagation();
                         if let Err(e) = weak.update(cx, |root, cx| {
                             root.main.uplink.set_dir_checked(&prefix, *checked);
                             cx.notify();
@@ -261,15 +271,29 @@ fn uplink_card(
                             log::error!("gpui tree: папка не обновлена: {e}");
                         }
                     });
-                li = li.child(
-                    h_flex()
-                        .gap_2()
-                        .child(chevron)
-                        .child(cascade)
-                        .child(SharedString::from(label)),
-                );
+                let mut line = h_flex()
+                    .gap_2()
+                    .child(chevron)
+                    .child(cascade)
+                    .child(SharedString::from(label));
+                if let Some(tokens) = &row.tokens {
+                    line = line.child(
+                        div()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(SharedString::from(tokens.clone())),
+                    );
+                }
+                li = li.child(line);
             } else {
-                li = li.child(h_flex().gap_2().child(chevron).child(SharedString::from(label)));
+                let mut line = h_flex().gap_2().child(chevron).child(SharedString::from(label));
+                if let Some(tokens) = &row.tokens {
+                    line = line.child(
+                        div()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(SharedString::from(tokens.clone())),
+                    );
+                }
+                li = li.child(line);
             }
             // Раскрытие — НАША логика на ListItem-контенте (библиотечный
             // toggle_expand приватен): тогглит set, пересобирает TreeState.
@@ -298,8 +322,6 @@ fn uplink_card(
                 let cb = Checkbox::new(SharedString::from(format!("cb_{}", row.rel)))
                     .checked(row.checked)
                     .on_click(move |checked: &bool, _w, cx: &mut App| {
-                        // Как у папок: клик по чекбоксу не тогглит строку.
-                        cx.stop_propagation();
                         if let Err(e) = weak.update(cx, |root, cx| {
                             root.main.uplink.set_file_checked(&rel, *checked);
                             cx.notify();
@@ -342,6 +364,8 @@ fn uplink_card(
         .min_h(px(0.0))
         // Утопленный слой: фон полей ввода + рамка (план спеца №5).
         .p_2()
+        // Утопленный слой (FIELD_BG). Контраст пустого чекбокса обеспечивает
+        // его собственная рамка (row_checkbox), а не подложка (баг 25.11.26).
         .bg(cx.theme().input)
         .border_1()
         .border_color(cx.theme().border)
@@ -389,7 +413,7 @@ fn uplink_card(
                     .border_color(cx.theme().border)
                     .rounded(px(4.0))
                     .child(opt_structure)
-                    .child(structure_radio)
+                    .child(structure_row)
                     .child(opt_changes)
                     .children(changes_line)
                     .child(opt_plan)
