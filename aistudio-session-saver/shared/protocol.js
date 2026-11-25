@@ -9,14 +9,15 @@
 export const PROTOCOL = Object.freeze({
   MSG: Object.freeze({
     SAVE_SESSION: 'aiss/save-session',
+    SAVE_NOW: 'aiss/save-now',
     SAVE_RESPONSE_MD: 'aiss/save-response-md',
-    CAPTURE_DATA: 'aiss/capture-data',
     SEARCH: 'aiss/search',
     ADD_ACCOUNT: 'aiss/add-account',
     REMOVE_ACCOUNT: 'aiss/remove-account',
     LIST_ACCOUNTS: 'aiss/list-accounts',
     DOWNLOAD_FILE: 'aiss/download-file',
     DOWNLOAD_BY_ID: 'aiss/download-by-id',
+    FETCH_DRIVE_WITH_TOKEN: 'aiss/fetch-drive-with-token',
     LOG: 'aiss/log',
     GET_LOGS: 'aiss/get-logs',
     CLEAR_LOGS: 'aiss/clear-logs',
@@ -24,8 +25,6 @@ export const PROTOCOL = Object.freeze({
   STORAGE_KEYS: Object.freeze({
     ACCOUNTS: 'accounts',
     LOGS: 'logs',
-    CAPTURE_STATUS: 'captureStatus',
-    LAST_CAPTURE: 'lastCapture',
     DEBUG: 'debugMode',
     CLIENT_ID: 'oauthClientId',
   }),

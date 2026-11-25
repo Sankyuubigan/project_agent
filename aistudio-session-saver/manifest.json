@@ -1,11 +1,15 @@
 {
   "manifest_version": 3,
   "name": "AI Studio Session Saver",
-  "version": "0.1.24",
+  "version": "0.2.2",
   "description": "Сохранение сессий aistudio.google.com целиком (из данных сайта, не DOM) и поиск файлов на Google Drive по точному имени.",
   "minimum_chrome_version": "111",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAo6rFdRA8idSr59iqcVbHMk2kzDuB+8RszEmZ4ouURakc+cYJzgkULCpFXojd838XExV/r7iKZMsQCgmUigpJV8IKIpnnOBbQZHYxgzEA98LQh3GV2o1RSXHV+zyncCLVSwd66uuQyP0CXyFR9ajhqzhFctfANSgyYtDh5MqnkKhd2Uar6eMqwNsxvMmTlEP3Wnal3Sfc64lXTOmihGHtEiLPB9zfiQ6t+rsX/MR6KCARv7TYzo7Nqz8R5KmQEvDajZYjZRK5LHoVIuY5qRTDtuFKvlQGkDo2b6Dv3iZ+jFmAW9tPkTrJWmsQNFqG2ZuXPrG0pHetv7p7JeNgZQRMcwIDAQAB",
-  "permissions": ["storage", "downloads", "identity"],
+  "permissions": [
+    "storage",
+    "downloads",
+    "identity"
+  ],
   "host_permissions": [
     "https://aistudio.google.com/*",
     "https://drive.googleapis.com/*",
@@ -19,24 +23,38 @@
   },
   "content_scripts": [
     {
-      "matches": ["https://aistudio.google.com/*"],
-      "js": ["content/capture-config.js", "content/main-hook.js"],
+      "matches": [
+        "https://aistudio.google.com/*"
+      ],
+      "js": [
+        "content/rpc-capture.js"
+      ],
       "run_at": "document_start",
-      "world": "MAIN",
-      "all_frames": true
+      "world": "MAIN"
     },
     {
-      "matches": ["https://aistudio.google.com/*"],
-      "js": ["content/page-auth.js", "content/bridge.js", "content/response-ui.js"],
-      "css": ["content/save-button.css"],
-      "run_at": "document_idle",
-      "all_frames": true
+      "matches": [
+        "https://aistudio.google.com/*"
+      ],
+      "js": [
+        "content/makersuite-rpc.js",
+        "content/bridge.js",
+        "content/response-ui.js"
+      ],
+      "css": [
+        "content/save-button.css"
+      ],
+      "run_at": "document_idle"
     }
   ],
   "web_accessible_resources": [
     {
-      "resources": ["shared/protocol.json"],
-      "matches": ["https://aistudio.google.com/*"]
+      "resources": [
+        "shared/protocol.json"
+      ],
+      "matches": [
+        "https://aistudio.google.com/*"
+      ]
     }
   ],
   "action": {

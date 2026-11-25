@@ -5,6 +5,9 @@
 // в логи (в панели это интерфейс для юзера, не журнал).
 (async function () {
   'use strict';
+  // Скрипт грузится с all_frames:true — UI и тянем API только в верхнем фрейме,
+  // иначе в каждом скрытом iframe 5 с висит поллинг __aissApi (баг v0.1.24).
+  if (window.top !== window) return;
   let PROTOCOL;
   try {
     PROTOCOL = await (await fetch(chrome.runtime.getURL('shared/protocol.json'))).json();
@@ -155,7 +158,8 @@
       const response = await chrome.runtime.sendMessage({
         type: PROTOCOL.MSG.SAVE_RESPONSE_MD,
         text: message.text,
-        name: `${chatName}/${num}-ответ`,
+        folder: chatName,
+        name: `${num}-ответ`,
         source: content.url,
       });
       if (!response || !response.ok) throw new Error((response && response.error) || 'фон не ответил');
@@ -207,7 +211,7 @@
       const response = await chrome.runtime.sendMessage({
         type: PROTOCOL.MSG.SAVE_RESPONSE_MD,
         text: buildSessionMd(data, content),
-        name: content.name || `чат-${api.promptId()}`,
+        name: String(content.name || '').replace(/[\\/]+/g, ' ').trim() || `чат-${api.promptId()}`,
         source: content.url,
       });
       if (!response || !response.ok) throw new Error((response && response.error) || 'фон не ответил');

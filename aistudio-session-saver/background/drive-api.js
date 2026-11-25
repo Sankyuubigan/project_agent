@@ -50,12 +50,33 @@ export async function downloadFileText(email, fileId) {
   return (await authedGet(email, `${DRIVE_FILES_URL}/${encodeURIComponent(fileId)}?alt=media`)).text();
 }
 
+async function bearerGet(token, url) {
+  const response = await fetch(url, {
+    credentials: 'omit',
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!response.ok) {
+    const body = (await response.text().catch(() => '')).slice(0, 200);
+    const error = new Error(`Drive API: HTTP ${response.status} ${body}`);
+    error.status = response.status;
+    throw error;
+  }
+  return response;
+}
+
+// Метаданные + содержимое по переданному Bearer-токену (из service worker без CORS).
+export async function fetchFileMetaAndTextWithToken(token, fileId) {
+  if (typeof token !== 'string' || !token) throw new Error('Пустой Bearer-токен для Drive');
+  const id = encodeURIComponent(fileId);
+  const metaUrl = `${DRIVE_FILES_URL}/${id}?supportsAllDrives=true&fields=id,name,mimeType`;
+  const meta = await (await bearerGet(token, metaUrl)).json();
+  const text = await (await bearerGet(token, `${DRIVE_FILES_URL}/${id}?supportsAllDrives=true&alt=media`)).text();
+  return { text, name: meta.name || '', mimeType: meta.mimeType || '', id: fileId, url: `${DRIVE_FILES_URL}/${id}?alt=media` };
+}
+
 // Метаданные + содержимое одним вызовом — то, что мосту нужно для конверта
 // сохранения, когда страничной авторизации нет (стратегия 2, фича B).
 export async function fetchFileMetaAndText(email, fileId) {
-  const id = encodeURIComponent(fileId);
-  const metaUrl = `${DRIVE_FILES_URL}/${id}?supportsAllDrives=true&fields=id,name,mimeType`;
-  const meta = await (await authedGet(email, metaUrl)).json();
-  const text = await (await authedGet(email, `${DRIVE_FILES_URL}/${id}?supportsAllDrives=true&alt=media`)).text();
-  return { text, name: meta.name || '', mimeType: meta.mimeType || '', id: fileId, url: `${DRIVE_FILES_URL}/${id}?alt=media` };
+  const token = await getAccessToken(email);
+  return fetchFileMetaAndTextWithToken(token, fileId);
 }

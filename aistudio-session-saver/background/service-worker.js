@@ -9,7 +9,7 @@ import { appendLog, getLogs, clearLogs } from './logs.js';
 import { saveJsonFromText, saveTextFile } from './downloads.js';
 import * as store from './accounts-store.js';
 import { addAccount } from './drive-auth.js';
-import { searchAllAccounts, downloadFileText, fetchFileMetaAndText } from './drive-api.js';
+import { searchAllAccounts, downloadFileText, fetchFileMetaAndText, fetchFileMetaAndTextWithToken } from './drive-api.js';
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   handleMessage(msg)
@@ -17,7 +17,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     .catch((error) => {
       const message = String((error && error.message) || error);
       appendLog('error', `background: ${message}`);
-      sendResponse({ ok: false, error: message });
+      sendResponse({ ok: false, error: message, status: error && error.status });
     });
   return true; // ответ уходит асинхронно
 });
@@ -32,17 +32,13 @@ async function handleMessage(msg) {
   if (!msg || typeof msg.type !== 'string') throw new Error('Сообщение без type');
   switch (msg.type) {
     case PROTOCOL.MSG.SAVE_SESSION:
-      // Прямой путь (мост уже получил чистый файл с Drive) или последний захват.
-      return msg.payload && msg.payload.text
-        ? saveJsonFromText(msg.payload.text, msg.payload.url, msg.payload.name)
-        : saveLastCapture();
+      if (!msg.payload || !msg.payload.text) throw new Error('Нет текста сессии для сохранения');
+      return saveJsonFromText(msg.payload.text, msg.payload.name, msg.payload.url);
     case PROTOCOL.MSG.SAVE_RESPONSE_MD: {
-      // Один ответ модели → markdown (панель «Ответы», response-ui.js; PRP prp-save-answer-md.md).
+      // Один ответ модели → markdown (панель «Ответы», response-ui.js) или вся сессия .md.
       if (!msg.name) throw new Error('Не передано имя файла — запрос панели «Ответы» некорректен');
-      return saveTextFile(msg.text, msg.name, { mime: 'text/markdown;charset=utf-8', ext: '.md', source: msg.source });
+      return saveTextFile(msg.text, { folder: msg.folder, name: msg.name, mime: 'text/markdown;charset=utf-8', ext: '.md', source: msg.source });
     }
-    case PROTOCOL.MSG.CAPTURE_DATA:
-      return rememberCapture(msg);
     case PROTOCOL.MSG.SEARCH:
       return searchAllAccounts(msg.name);
     case PROTOCOL.MSG.ADD_ACCOUNT:
@@ -57,6 +53,8 @@ async function handleMessage(msg) {
       const text = await downloadFileText(msg.email, msg.fileId);
       return saveJsonFromText(text, msg.fileId);
     }
+    case PROTOCOL.MSG.FETCH_DRIVE_WITH_TOKEN:
+      return fetchFileMetaAndTextWithToken(msg.token, msg.fileId);
     case PROTOCOL.MSG.DOWNLOAD_BY_ID: {
       // Файл по ID без привязки к аккаунту: чат может лежать в любом из
       // добавленных. Первый успех выигрывает, ошибки собираются честно.
@@ -83,45 +81,4 @@ async function handleMessage(msg) {
     default:
       throw new Error(`Неизвестный тип сообщения: ${msg.type}`);
   }
-}
-
-// Захват приходит из любого фрейма страницы; фон — единое хранилище последнего захвата.
-// Текст больше лимита storage.session не хранится — об этом честно скажет сохранение.
-const MAX_SESSION_TEXT_BYTES = 8 * 1024 * 1024;
-
-async function rememberCapture(msg) {
-  // Приоритет: chat сильнее candidate; среди кандидатов побеждает более крупный
-  // (мелкие metadata-ответы не должны затирать потенциальное тело чата).
-  const stored = await chrome.storage.session.get(PROTOCOL.STORAGE_KEYS.LAST_CAPTURE);
-  const current = stored[PROTOCOL.STORAGE_KEYS.LAST_CAPTURE];
-  if (current) {
-    if (current.verdict === 'chat' && msg.verdict !== 'chat') return { stored: false };
-    if (current.verdict === 'candidate' && msg.verdict === 'candidate' && msg.size < current.size) return { stored: false };
-  }
-  const meta = { url: msg.url, size: msg.size, verdict: msg.verdict, capturedAt: msg.capturedAt };
-  const hasText = typeof msg.text === 'string' && msg.text.length > 0;
-  if (hasText && msg.text.length > MAX_SESSION_TEXT_BYTES) {
-    appendLog('warn', `Захват ${msg.text.length} байт больше лимита хранения сессии — сохранены только метаданные`);
-  }
-  await chrome.storage.session.set({
-    [PROTOCOL.STORAGE_KEYS.CAPTURE_STATUS]: meta,
-    [PROTOCOL.STORAGE_KEYS.LAST_CAPTURE]: {
-      ...meta,
-      text: hasText && msg.text.length <= MAX_SESSION_TEXT_BYTES ? msg.text : null,
-    },
-  });
-  return { stored: true };
-}
-
-// Сохранение (кнопка на странице и «Сохранить сейчас» в popup) читает последний захват из фона.
-async function saveLastCapture() {
-  const stored = await chrome.storage.session.get(PROTOCOL.STORAGE_KEYS.LAST_CAPTURE);
-  const capture = stored[PROTOCOL.STORAGE_KEYS.LAST_CAPTURE];
-  if (!capture) {
-    throw new Error('Захвата нет: обнови страницу AI Studio при включённом расширении, открой чат и нажми кнопку снова.');
-  }
-  if (!capture.text) {
-    throw new Error('Захват без текста (ответ больше лимита хранения) — сохрани через «Поиск» по имени файла на Drive.');
-  }
-  return saveJsonFromText(capture.text, capture.url);
 }

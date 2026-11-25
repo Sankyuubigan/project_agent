@@ -24,16 +24,9 @@
     }
     return;
   }
-  const events = JSON.parse(document.documentElement.dataset.aissEvents || '{}');
-  if (!events.capture) {
-    console.warn('[AISS bridge] нет имён DOM-событий: capture-config.js не отработал раньше?');
-    return;
-  }
-  const OTHER_SAMPLE = 5; // в debug: первый «не-кандидат» и далее каждый N-й, чтобы не затопить буфер
+  const OTHER_SAMPLE = 5; // (совместимость) в debug: первый «не-кандидат» и далее каждый N-й
 
   let debugMode = false;
-  let otherCount = 0;
-  let seenChatCapture = false;
   let button = null;
 
   // Debug-флаг для MAIN world передаётся через dataset (общий для миров) в каждом фрейме.
@@ -77,45 +70,6 @@
     if (button) button.dataset.state = next;
   }
 
-  window.addEventListener(events.capture, (event) => {
-    const record = event.detail;
-    if (!record) return;
-    if (record.verdict === 'non-json') {
-      if (debugMode) forwardLog('info', `не-JSON от фильтра [${isTopFrame ? 'top' : 'frame'}]: ${record.size} байт — ${record.url}`);
-      return;
-    }
-    if (record.verdict === 'other') {
-      otherCount += 1;
-      if (debugMode && (otherCount === 1 || otherCount % OTHER_SAMPLE === 0)) {
-        forwardLog('info', `не-кандидат [${isTopFrame ? 'top' : 'frame'}]: ${record.size} байт — ${record.url}`);
-      }
-      return;
-    }
-    // candidate | chat: полный захват уходит в фон (единое хранилище).
-    chrome.runtime
-      .sendMessage({
-        type: PROTOCOL.MSG.CAPTURE_DATA,
-        url: record.url,
-        size: record.size,
-        verdict: record.verdict,
-        capturedAt: record.capturedAt,
-        text: record.text || null,
-      })
-      .catch((error) => {
-        // Тишина запрещена (core §2.2): в консоли страницы это видно всегда.
-        console.warn('[AISS bridge] не удалось передать захват в фон:', (error && error.message) || error);
-      });
-    if (debugMode) {
-      const shape = record.shape ? ` структура: ${record.shape}` : '';
-      const req = record.reqIds ? ` | запрос: ${record.reqIds.join(', ')}` : '';
-      forwardLog('info', `Захват [${record.verdict}] ${record.size} байт [${isTopFrame ? 'top' : 'frame'}]${shape}${req}: ${record.url}`);
-    }
-    if (record.verdict === 'chat') {
-      seenChatCapture = true;
-      if (isTopFrame) setState('ready');
-    }
-  });
-
   if (!isTopFrame) return; // кнопка и UI — только в верхнем фрейме
 
   button = document.createElement('button');
@@ -132,7 +86,7 @@
   }
 
   function backToBase() {
-    setTimeout(() => setState(seenChatCapture ? 'ready' : 'idle'), 2500);
+    setTimeout(() => setState('idle'), 2500);
   }
 
   // --- прямое получение чистого файла чата с Drive ---
@@ -144,7 +98,6 @@
   // (реальные URL из логов юзера, аккаунты u/0…u/5). new_chat — новый пустой чат,
   // не файл на Drive.
   const PROMPT_URL_RE = /\/prompts\/([A-Za-z0-9_-]+)/;
-  const DRIVE_FILES = 'https://content.googleapis.com/drive/v3/files/';
   const DRIVE_TIMEOUT_MS = 60000;
 
   function promptId() {
@@ -152,93 +105,7 @@
     return match && match[1] !== 'new_chat' ? match[1] : null;
   }
 
-  // ---- Авторизация Drive: стратегии по возрастанию стоимости ----
-  // 1) Тихие страничные заголовки (main-hook пишет в dataset):
-  //    • aissAuthDrive — заголовок с ДРАЙВОВОГО запроса страницы: она сама
-  //      ходит на Drive при чатах с вложениями, и только этот «страничный»
-  //      вид Drive API принимает доказанно (все успешные сохранения);
-  //    • aissPageToken — Bearer из ответа RPC GenerateAccessToken: страница
-  //      получает его при каждой загрузке (был и на чате без вложений) и сама
-  //      пишет чат-файл на Drive.
-  // 2) OAuth расширения (фон, фича B): фон сам скачивает файл под токеном
-  //    добавленного аккаунта (drive-auth.js → drive-api.js). Токены живут в
-  //    фоне; окно консента открывается только при добавлении аккаунта.
-  // Для Drive НЕ работает SAPISIDHASH — его отверг и захваченный у страницы,
-  // и вычисленный из cookie (лог 03:26:44, HTTP 401 на обоих). НО RPC-бэкенду
-  // clients6 подпись подходит — ею страница авторизует свои запросы; на этом
-  // построена стратегия «свежий токен» (page-auth.js): повтор GenerateAccessToken,
-  // когда захваченные Bearer протухли (~1 час; страницу RPC сама не повторяет).
-  // key= из dataset нужен только страничным запросам (OAuth фону не требуется);
-  // ждём появления страничных данных не дольше 3 с.
-  function waitForPageCredentials(timeoutMs) {
-    const has = () =>
-      document.documentElement.dataset.aissAuthDrive || document.documentElement.dataset.aissPageToken;
-    if (has()) return Promise.resolve(true);
-    return new Promise((resolve) => {
-      const observer = new MutationObserver(() => {
-        if (has()) {
-          observer.disconnect();
-          clearTimeout(timer);
-          resolve(true);
-        }
-      });
-      const timer = setTimeout(() => {
-        observer.disconnect();
-        resolve(false);
-      }, timeoutMs);
-      observer.observe(document.documentElement, {
-        attributes: true,
-        attributeFilter: ['data-aiss-auth-drive', 'data-aiss-page-token'],
-      });
-    });
-  }
-
-  // Тихие страничные кандидаты; дедуп по значению, в source — только тип.
-  function pageAuthCandidates() {
-    const candidates = [];
-    const seen = new Set();
-    const push = (value, source) => {
-      if (value && !seen.has(value)) {
-        seen.add(value);
-        candidates.push({ value, source });
-      }
-    };
-    const driveAuth = document.documentElement.dataset.aissAuthDrive;
-    // Шаблон в аргументе вычисляется ДО вызова push — внутренний guard push не
-    // спасает: на undefined .split падал (лог 03:38:12, чат без drive-запросов).
-    if (driveAuth) {
-      push(driveAuth, `заголовок с Drive-запроса страницы [${driveAuth.split(' ')[0]}]`);
-    }
-    const pageToken = document.documentElement.dataset.aissPageToken;
-    push(pageToken ? `Bearer ${pageToken}` : null, 'токен GenerateAccessToken [Bearer]');
-    return candidates;
-  }
-
-  async function fetchWithPageCredentials(id, key, candidates) {
-    const base = `${DRIVE_FILES}${encodeURIComponent(id)}?supportsAllDrives=true${key ? `&key=${encodeURIComponent(key)}` : ''}`;
-    let lastDetail = 'кандидатов нет';
-    for (const auth of candidates) {
-      const headers = { authorization: auth.value };
-      const metaResponse = await fetch(`${base}&fields=id,name,mimeType`, { credentials: 'include', headers });
-      const meta = await metaResponse.json().catch(() => null);
-      if (metaResponse.ok && meta && !meta.error) {
-        const mediaResponse = await fetch(`${base}&alt=media`, { credentials: 'include', headers });
-        if (!mediaResponse.ok) throw new Error(`Drive не отдал содержимое файла: HTTP ${mediaResponse.status}`);
-        return {
-          text: await mediaResponse.text(),
-          name: meta.name || '',
-          mimeType: meta.mimeType || '',
-          id,
-          url: `${DRIVE_FILES}${id}?alt=media`,
-        };
-      }
-      lastDetail = (meta && meta.error && meta.error.message) || `HTTP ${metaResponse.status}`;
-      if (debugMode) forwardLog('info', `авторизация «${auth.source}» не подошла: HTTP ${metaResponse.status}`);
-    }
-    throw new Error(`страничная авторизация не принята (${lastDetail})`);
-  }
-
-  // Фон скачивает файл сам: сначала метаданные (имя для файла), потом содержимое.
+  // Фон скачивает файл сам под OAuth-токеном добавленного аккаунта (Источник 3).
   async function fetchViaBackground(id) {
     const response = await chrome.runtime
       .sendMessage({ type: PROTOCOL.MSG.DOWNLOAD_BY_ID, fileId: id })
@@ -247,6 +114,12 @@
     throw new Error((response && response.error) || 'фон не ответил');
   }
 
+  // Единый источник контента чата (SSOT для всех кнопок). Без гадания и без F5:
+  //   Источник 1 — Drive JSON через свежий ya29-токен (makersuite-rpc.js, в памяти,
+  //     GenerateAccessToken с живым SAPISIDHASH + 1 авто-ретрай на 401);
+  //   Источник 3 — OAuth фона (только если в расширении добавлен аккаунт).
+  // Источник 2 (ResolveDriveResource) не реализован: сайт его не вызывает, формат
+  // ненаблюдаем — гадать запрещено. Источник 1 доказанно работает (калибровка 200).
   async function fetchPromptContent() {
     const id = promptId();
     if (!id) {
@@ -257,42 +130,19 @@
           : 'Открой чат (адрес aistudio.google.com/prompts/…), тогда сохранится именно он'
       );
     }
-    await waitForPageCredentials(3000);
-    const key = document.documentElement.dataset.aissApiKey;
-    const pageCandidates = pageAuthCandidates();
-    const strategies = [];
-    if (pageCandidates.length) {
-      strategies.push({
-        label: `страничные заголовки (${pageCandidates.map((c) => c.source).join(', ')})`,
-        run: () => fetchWithPageCredentials(id, key, pageCandidates),
-      });
-    }
-    // Стратегия «свежий токен»: повтор GenerateAccessToken со своей SAPISIDHASH-
-    // подписью (page-auth.js). Лечит протухание захваченных Bearer через ~час
-    // (диагноз 19.11.25). Успех кэшируется в dataset.aissPageToken — следующие
-    // сохранения снова попадают в быстрые страничные кандидаты выше.
-    if (window.__aissPageAuth) {
-      strategies.push({
-        label: 'свежий токен (GenerateAccessToken)',
-        run: async () => {
-          const token = await window.__aissPageAuth.freshBearer();
-          return fetchWithPageCredentials(id, key, [{ value: token, source: 'повтор GenerateAccessToken [Bearer]' }]);
-        },
-      });
-    }
-    strategies.push({ label: 'OAuth расширения (фон)', run: () => fetchViaBackground(id) });
-    if (debugMode) {
-      forwardLog('info', `Drive: стратегии — ${strategies.map((s) => s.label).join(' | ')}${key ? '; key страницы есть' : ''}`);
-    }
+    const rpc = window.__aissRpc;
+    if (!rpc) throw new Error('транспорт makersuite-rpc.js не загрузился');
     const failures = [];
-    for (const strategy of strategies) {
-      try {
-        return await strategy.run();
-      } catch (error) {
-        const message = String((error && error.message) || error);
-        failures.push(`${strategy.label} — ${message}`);
-        if (debugMode) forwardLog('info', `Стратегия «${strategy.label}» не сработала: ${message}`);
-      }
+    try {
+      return await rpc.fetchDriveDocument(id);
+    } catch (error) {
+      failures.push(`Drive (свежий ya29) — ${String((error && error.message) || error)}`);
+      if (debugMode) forwardLog('info', `Источник 1 не сработал: ${failures[failures.length - 1]}`);
+    }
+    try {
+      return await fetchViaBackground(id);
+    } catch (error) {
+      failures.push(`OAuth фона — ${String((error && error.message) || error)}`);
     }
     throw new Error(`Сохранить не удалось ни одним способом. ${failures.join('; ')}`);
   }
@@ -431,7 +281,13 @@
       const response = await withTimeout(
         chrome.runtime.sendMessage({
           type: PROTOCOL.MSG.SAVE_SESSION,
-          payload: { text: buildEnvelope(content.text, content), url: content.url, name: content.name },
+          payload: {
+            text: buildEnvelope(content.text, content),
+            url: content.url,
+            // Имя чата может содержать «/» — схлопываем, иначе split('/') в
+            // downloads.js сделает лишние папки → Invalid filename.
+            name: String(content.name || '').replace(/[\\/]+/g, ' ').trim(),
+          },
         }),
         SAVE_TIMEOUT_MS,
         'фон не ответил за 15 с — см. вкладку «Логи» в popup'
@@ -451,6 +307,16 @@
     console.error('[AISS bridge]', message);
     forwardLog('error', message);
   }
+
+  // Popup «Сохранить сейчас» шлёт SAVE_NOW активной вкладке — запускаем тот же
+  // saveSession(), что и кнопка на странице (единый пайплайн, без LAST_CAPTURE).
+  chrome.runtime.onMessage.addListener((msg) => {
+    if (msg && msg.type === PROTOCOL.MSG.SAVE_NOW) {
+      saveSession();
+      return false;
+    }
+    return false;
+  });
 
   // API для content/response-ui.js (тот же ISOLATED world, скрипт грузится после
   // моста): единственная точка входа в фетч и разбор — SSOT, дублей в UI нет.

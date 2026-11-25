@@ -42,23 +42,28 @@
   // --- Сохранение ---
   const saveResult = $('#save-result');
 
+  // «Сохранить сейчас» дёргает сохранение АКТИВНОЙ вкладки AI Studio через тот же
+  // пайплайн, что и кнопка на странице (SAVE_NOW → bridge.saveSession), а не мусор
+  // из LAST_CAPTURE (пассивный захват удалён).
   $('#save-now').addEventListener('click', async () => {
     saveResult.hidden = true;
     try {
-      const data = await send(PROTOCOL.MSG.SAVE_SESSION);
-      flash(saveResult, `Сохранено: ${data.filename}`, false);
+      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+      if (!tab || !/^https:\/\/aistudio\.google\.com\//.test(tab.url || '')) {
+        flash(saveResult, 'Открой вкладку чата AI Studio (aistudio.google.com/prompts/…)', true);
+        return;
+      }
+      await chrome.tabs.sendMessage(tab.id, { type: PROTOCOL.MSG.SAVE_NOW });
+      flash(saveResult, 'Команда на сохранение отправлена — результат на кнопке страницы и во вкладке «Логи»', false);
     } catch (error) {
       flash(saveResult, `Ошибка: ${error.message}`, true);
     }
   });
 
   async function renderStatus() {
-    const stored = await chrome.storage.session.get(PROTOCOL.STORAGE_KEYS.CAPTURE_STATUS);
-    const status = stored[PROTOCOL.STORAGE_KEYS.CAPTURE_STATUS];
-    $('#save-status').textContent = status
-      ? `Последний захват: [${status.verdict}] ${status.size} байт, ${new Date(status.capturedAt).toLocaleTimeString('ru-RU')}\n${status.url}`
-      : 'Захватов пока не было. Открой чат на aistudio.google.com при включённом расширении.';
     const debugStored = await chrome.storage.local.get(PROTOCOL.STORAGE_KEYS.DEBUG);
+    $('#save-status').textContent =
+      'Сохранение идёт из данных чата (свежий токен), без F5. Открой чат на aistudio.google.com и нажми кнопку на странице или «Сохранить сейчас».';
     $('#debug-toggle').checked = !!debugStored[PROTOCOL.STORAGE_KEYS.DEBUG];
   }
 

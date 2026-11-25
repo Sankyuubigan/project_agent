@@ -11,8 +11,21 @@ function timestamp() {
   return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
 }
 
+// Windows-безопасный сегмент имени: запрещённые символы → '_', схлопывание
+// пробелов, обрезка хвостовых точек/пробелов (Windows их не допускает), лимит
+// длины и защита от зарезервированных имён (CON, NUL, COM1…). Иначе
+// chrome.downloads отклоняет файл «Invalid filename» на «...», «CON», длинном сегменте.
+const RESERVED_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
 function sanitizeFilename(name) {
-  return name.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').trim() || 'session';
+  let s = String(name)
+    .replace(/[\\/:*?"<>|\u0000-\u001f]+/g, '_')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/[. ]+$/g, '')
+    .slice(0, 120);
+  if (!s) s = 'session';
+  if (RESERVED_RE.test(s)) s = `_${s}`;
+  return s;
 }
 
 function toBase64Utf8(text) {
@@ -26,20 +39,17 @@ function toBase64Utf8(text) {
 }
 
 // Сохраняет текст в «Загрузки/AI-Studio-Sessions/», возвращает имя файла.
-// baseName — имя файла (имя чата с Drive) или «папка/имя» для вложенной папки
-// (фича «Ответы»: «<чат>/<NN>-ответ») — санитизация по сегментам; без имени —
-// timestamp-фолбэк. mime/ext задают формат: json (дефолт) или md («Ответы»).
-export async function saveTextFile(text, baseName, { mime = 'application/json', ext = '.json', source } = {}) {
+// folder и name — РАЗДЕЛЬНЫЕ сегменты (никакого split('/') и склейки в UI):
+// folder (опц.) — имя чата как папка (фича «Ответы»: «<чат>/<NN>-ответ»);
+// name — имя файла. Санитизация каждого сегмента под Windows. Без name —
+// timestamp-фолбэк. mime/ext задают формат: json (дефолт) или md.
+export async function saveTextFile(text, { folder, name, mime = 'application/json', ext = '.json', source } = {}) {
   if (typeof text !== 'string' || !text.trim()) throw new Error('Пустой захват: сохранять нечего');
-  const segments = String(baseName || '')
-    .split('/')
-    .map((part) => sanitizeFilename(part))
-    .filter(Boolean);
-  const last = segments.length - 1;
-  if (last >= 0 && segments[last].toLowerCase().endsWith(ext.toLowerCase())) {
-    segments[last] = segments[last].slice(0, -ext.length);
-  }
-  const base = segments.length ? segments.join('/') : `session-${timestamp()}`;
+  const hasName = typeof name === 'string' && name.trim().length > 0;
+  let file = hasName ? sanitizeFilename(name) : `session-${timestamp()}`;
+  if (file.toLowerCase().endsWith(ext.toLowerCase())) file = file.slice(0, -ext.length) || 'session';
+  const dir = typeof folder === 'string' && folder.trim().length > 0 ? sanitizeFilename(folder) : '';
+  const base = dir ? `${dir}/${file}` : file;
   const filename = `${DOWNLOAD_DIR}/${base}${ext}`;
   const dataUrl = `data:${mime};base64,${toBase64Utf8(text)}`;
   let downloadId;
@@ -54,6 +64,6 @@ export async function saveTextFile(text, baseName, { mime = 'application/json', 
 }
 
 // Оболочка прежних .json-путей (сессия целиком, «скачать» из поиска).
-export async function saveJsonFromText(text, sourceUrl, suggestedName) {
-  return saveTextFile(text, suggestedName, { source: sourceUrl });
+export async function saveJsonFromText(text, name, sourceUrl) {
+  return saveTextFile(text, { name, source: sourceUrl });
 }
