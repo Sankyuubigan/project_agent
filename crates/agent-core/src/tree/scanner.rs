@@ -17,7 +17,7 @@ pub const GLOBAL_IGNORED_DIRS: &[&str] = &[
 /// Файлы, игнорируемые всегда (fnmatch-паттерны, без учёта регистра).
 pub const GLOBAL_IGNORED_FILES: &[&str] = &[
     ".DS_Store", "Thumbs.db", "desktop.ini", "*.pyc", "*.pyo", "*.pyd", ".so", "*.dll", "*.log",
-    "*.tmp", "*.bak", "*.swp", "*.swo", ".coverage", "todo.md",
+    "*.tmp", "*.bak", "*.swp", "*.swo", ".coverage", "Cargo.lock", "todo.md",
 ];
 
 /// Исключены по умолчанию (видны, но не отмечаются автоматически).

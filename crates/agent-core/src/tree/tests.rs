@@ -43,6 +43,9 @@ fn scan_skips_global_ignored_dirs_and_files() {
     fs::write(root.path().join("src/main.rs"), "fn main() {}\n").unwrap();
     fs::write(root.path().join("src/bug.pyc"), "x").unwrap();
     fs::write(root.path().join("Thumbs.db"), "x").unwrap();
+    fs::write(root.path().join("Cargo.lock"), "x").unwrap();
+    fs::create_dir_all(root.path().join("crates/app")).unwrap();
+    fs::write(root.path().join("crates/app/Cargo.lock"), "x").unwrap();
     fs::write(root.path().join("node_modules/pkg/i.js"), "x").unwrap();
     fs::write(root.path().join("target/debug/a.exe"), "x").unwrap();
     fs::write(root.path().join("tasks/plan.md"), "x").unwrap();
