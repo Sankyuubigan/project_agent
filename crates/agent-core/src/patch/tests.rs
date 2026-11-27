@@ -7,8 +7,9 @@ use tempfile::tempdir;
 
 use super::anchors::apply_edit;
 use super::applier::{apply, prepare, undo_last};
-use super::models::{ChangeKind, PreparedKind};
+use super::models::{ChangeKind, PatchError, PreparedKind};
 use super::parser::parse;
+use super::report::{apply_prepared, dry_run, PatchReport};
 
 // ---------------------------------------------------------------- парсер
 
@@ -327,4 +328,98 @@ fn prepared_write_content_is_lf_normalized() {
         PreparedKind::Write { content } => assert!(!content.contains('\r')),
         other => panic!("{other:?}"),
     }
+}
+
+// -------------------------------------------------- отчёт и частичное применение
+
+/// Решающий кейс владельца 27.11.26: 1 битый блок (обрыв ответа) не должен
+/// блокировать подготовку остальных — они ждут кнопки «применить только валидные».
+#[test]
+fn dry_run_keeps_valid_blocks_when_one_block_is_broken() {
+    let root = tempdir().unwrap();
+    make_file(root.path(), "a.txt", "old a\n");
+    make_file(root.path(), "b.txt", "old b\n");
+    let text = "\
+<<<FILE: a.txt>>>
+<<<<<<< SEARCH
+old a
+=======
+new a
+>>>>>>> REPLACE
+<<<END_FILE: a.txt>>>
+<<<FILE: c.txt>>>
+<<<<<<< SEARCH
+old c
+=======
+new c
+>>>>>>> REPLACE
+<<<END_FILE: c.txt>>>
+<<<FILE: broken.txt>>>
+обрыв ответа на полуслове";
+    let rep = dry_run(root.path(), text);
+    assert_eq!(rep.parse_errors.len(), 1, "{:?}", rep.parse_errors);
+    assert!(rep.parse_errors[0].reason.contains("незакрытый"));
+    assert_eq!(rep.failed.len(), 1, "c.txt не существует: {:?}", rep.failed);
+    let pending = rep.valid_pending.expect("a.txt должен быть подготовлен");
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].path, "a.txt");
+    assert!(rep.applied.is_empty(), "на диск ничего не пишется");
+    assert!(
+        !fs::read_to_string(root.path().join("a.txt")).unwrap().contains("new a"),
+        "на диск ничего не должно попасть до клика «Применить только валидные»"
+    );
+}
+
+#[test]
+fn dry_run_clean_response_has_no_status() {
+    let root = tempdir().unwrap();
+    let rep = dry_run(root.path(), "<<<FILE: new.txt>>>\nx\n<<<END_FILE: new.txt>>>");
+    assert!(rep.parse_errors.is_empty());
+    assert!(rep.status.is_none(), "чистый разбор — применяем сразу: {:?}", rep.status);
+    assert_eq!(rep.valid_pending.as_ref().map(Vec::len), Some(1));
+}
+
+#[test]
+fn dry_run_without_blocks_reports_no_blocks() {
+    let root = tempdir().unwrap();
+    let rep = dry_run(root.path(), "просто текст без тегов");
+    assert!(rep.status.as_deref().unwrap_or_default().contains("нет блоков"));
+    assert!(rep.valid_pending.is_none());
+}
+
+/// Частичное применение: статус обязан назвать пропущенные битые блоки,
+/// иначе частичный результат выглядит как полный успех.
+#[test]
+fn apply_prepared_keeps_parse_errors_and_names_skipped_blocks() {
+    let root = tempdir().unwrap();
+    let backup = tempdir().unwrap();
+    let text = "\
+<<<FILE: a.txt>>>
+A
+<<<END_FILE: a.txt>>>
+<<<FILE: broken.txt>>>
+обрыв";
+    let mut rep = dry_run(root.path(), text);
+    let pending = rep.valid_pending.take().expect("a.txt подготовлен");
+    let after = apply_prepared(root.path(), backup.path(), pending, rep);
+    assert_eq!(after.applied, vec!["a.txt".to_string()]);
+    assert_eq!(after.parse_errors.len(), 1, "ошибка разбора не затирается записью");
+    let status = after.status.as_deref().unwrap_or_default();
+    assert!(status.contains("пропущено"), "статус без пропусков: {status}");
+    assert_eq!(fs::read_to_string(root.path().join("a.txt")).unwrap(), "A");
+}
+
+#[test]
+fn report_to_text_contains_paths_and_reasons() {
+    let mut rep = PatchReport::default();
+    rep.status = Some("на диск ничего не записано".to_string());
+    rep.parse_errors.push(PatchError::new(
+        Some("app/src/client/App.tsx"),
+        "строка 4617: незакрытый блок",
+    ));
+    rep.failed.push(("c.txt".to_string(), "файл не существует".to_string()));
+    let text = rep.to_text();
+    assert!(text.contains("на диск ничего не записано"));
+    assert!(text.contains("app/src/client/App.tsx: строка 4617: незакрытый блок"));
+    assert!(text.contains("✗ c.txt: файл не существует"));
 }

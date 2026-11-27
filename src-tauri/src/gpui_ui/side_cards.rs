@@ -14,7 +14,9 @@ use my_gpui_kit::{
     Styled as _, div, px,
 };
 
-use super::downlink_state::{DownlinkState, Report};
+use agent_core::patch::LineTone;
+
+use super::downlink_state::DownlinkState;
 use super::draft_state::DraftState;
 use super::root_view::RootView;
 
@@ -24,13 +26,12 @@ pub fn downlink_card(root: &mut RootView, cx: &mut Context<RootView>) -> AnyElem
         .main
         .downlink
         .report()
-        .is_some_and(Report::has_content);
+        .is_some_and(|r| r.has_content());
     let can_undo = root
         .main
         .downlink
         .report()
-        .is_some_and(|r| r.can_undo);
-    let root_ready = root.main.uplink.root().is_some();
+        .is_some_and(|r| r.can_undo);    let root_ready = root.main.uplink.root().is_some();
     let can_apply = root_ready && root.main.downlink.can_apply() && !root.main.downlink.applying;
     let applying = root.main.downlink.applying;
 
@@ -90,85 +91,57 @@ pub fn downlink_card(root: &mut RootView, cx: &mut Context<RootView>) -> AnyElem
     let hint = (!root_ready)
         .then(|| div().text_color(cx.theme().muted_foreground).child(SharedString::from("сначала выбери папку проекта справа")));
 
-    // — отчёт (скролл с потолком, паритет с egui draw_report)
+    // — отчёт (скролл с потолком, паритет с egui draw_report).
+    // Текст отчёта — один выделяемый TextView (можно выделить мышью и скопировать
+    // Ctrl+C), плюс кнопка «Копировать отчёт»: без неё ошибку нельзя было
+    // перенести в чат LLM (жалоба владельца 27.11.26).
     let mut report_parts: Vec<AnyElement> = Vec::new();
     if has_report {
         if let Some(rep) = root.main.downlink.report() {
-            if let Some(status) = &rep.status {
-                report_parts.push(
-                    div().child(SharedString::from(status.clone())).into_any_element(),
-                );
-            }
-            if !rep.parse_errors.is_empty() {
-                report_parts.push(
+            // Текст отчёта берём из SSOT-модели ядра: тот же список строк идёт
+            // в буфер. Красим ПОСТРОЧНО по `LineTone` — иначе «✓ применено»
+            // наследовало бы красный цвет ошибок (жалоба владельца 27.11.26).
+            report_parts.push(
+                Button::new("downlink_report_copy")
+                    .label("Копировать отчёт")
+                    .on_click(cx.listener(move |root, _, _, cx| {
+                        let Some(rep) = root.main.downlink.report() else { return };
+                        let text = rep.to_text();
+                        match crate::clipboard::copy_text(&text) {
+                            Ok(()) => log::info!(
+                                "downlink: отчёт скопирован в буфер ({} симв.)",
+                                text.chars().count()
+                            ),
+                            Err(e) => log::error!("downlink: отчёт не скопирован: {e}"),
+                        }
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            );
+            let mut lines_box = div()
+                .id("downlink_report_text")
+                .flex()
+                .flex_col()
+                .font_family("Consolas")
+                .text_size(px(12.0));
+            for line in rep.lines() {
+                let color = match line.tone {
+                    LineTone::Success => cx.theme().success,
+                    LineTone::Danger => cx.theme().danger,
+                    LineTone::Warning => cx.theme().warning,
+                    LineTone::Muted => cx.theme().muted_foreground,
+                    LineTone::Normal => cx.theme().foreground,
+                };
+                lines_box = lines_box.child(
                     div()
-                        .text_color(cx.theme().danger)
-                        .child(SharedString::from(format!("Ошибки разбора ({}):", rep.parse_errors.len())))
-                        .into_any_element(),
-                );
-                for (path, reason) in &rep.parse_errors {
-                    let who = path.as_deref().unwrap_or("(без пути)");
-                    report_parts.push(
-                        div()
-                            .text_color(cx.theme().danger)
-                            .child(SharedString::from(format!("{who}: {reason}")))
-                            .into_any_element(),
-                    );
-                }
-            }
-            for w in &rep.parse_warnings {
-                report_parts.push(
-                    div()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(SharedString::from(format!("⚠ {w}")))
-                        .into_any_element(),
+                        .text_color(color)
+                        .child(SharedString::from(line.text)),
                 );
             }
-            if !rep.applied.is_empty() {
-                report_parts.push(
-                    div()
-                        .child(SharedString::from(format!("Применено ({}):", rep.applied.len())))
-                        .into_any_element(),
-                );
-                for rel in &rep.applied {
-                    report_parts.push(
-                        div().child(SharedString::from(format!("✓ {rel}"))).into_any_element(),
-                    );
-                }
-            }
-            if !rep.failed.is_empty() {
-                report_parts.push(
-                    div()
-                        .text_color(cx.theme().danger)
-                        .child(SharedString::from(format!("Ошибки ({}):", rep.failed.len())))
-                        .into_any_element(),
-                );
-                for (path, reason) in &rep.failed {
-                    report_parts.push(
-                        div()
-                            .text_color(cx.theme().danger)
-                            .child(SharedString::from(format!("✗ {path}: {reason}")))
-                            .into_any_element(),
-                    );
-                }
-            }
-            if rep.backed_up > 0 {
-                report_parts.push(
-                    div()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(SharedString::from(format!("в бэкапе файлов: {} (Undo вернёт всё)", rep.backed_up)))
-                        .into_any_element(),
-                );
-            }
+            report_parts.push(lines_box.into_any_element());
+            // Кнопка «применить только валидные» — отдельным элементом: клик
+            // забирает отложенные изменения вместе с контекстом отчёта.
             if rep.valid_pending.is_some() {
-                let count = rep.valid_pending.as_ref().map_or(0, |p| p.len());
-                let total = count + rep.failed.len();
-                report_parts.push(
-                    div()
-                        .child(SharedString::from(format!("Валидных изменений: {count} из {total}")))
-                        .into_any_element(),
-                );
-                // Кнопка добавляется после — замыканию нужен отдельный listener.
                 report_parts.push(
                     Button::new("downlink_apply_valid")
                         .label("Применить только валидные")
@@ -176,10 +149,10 @@ pub fn downlink_card(root: &mut RootView, cx: &mut Context<RootView>) -> AnyElem
                         .on_click(cx.listener(|root, _, _, cx| {
                             let Some(project_root) = root.main.uplink.root().map(Path::to_path_buf) else { return };
                             let base = root.base.clone();
-                            let Some((prepared, warnings)) = root.main.downlink.take_valid_pending() else { return };
+                            let Some((prepared, ctx)) = root.main.downlink.take_valid_pending() else { return };
                             root.main.downlink.applying = true;
                             let bg = cx.background_executor().spawn(async move {
-                                DownlinkState::apply_valid_report(&project_root, &base, prepared, warnings)
+                                DownlinkState::apply_valid_report(&project_root, &base, prepared, ctx)
                             });
                             cx.spawn(async move |this, cx| {
                                 let rep = bg.await;

@@ -1,12 +1,13 @@
 //! Downlink (чат → проект): поле ответа LLM, двухфазное применение правок
 //! (dry-run → запись с бэкапом), «применить только валидные», Undo.
+//! Модель отчёта и текст для буфера — SSOT в `agent_core::patch::PatchReport`.
 
 use std::path::{Path, PathBuf};
 
 use tauri_plugin_egui::egui;
 
 use super::style;
-use agent_core::patch::{apply, parse, prepare, undo_last, ApplyReport, PreparedChange};
+use agent_core::patch::{apply_prepared, dry_run, undo_last, LineTone, PatchReport};
 
 /// Папка бэкапа последнего патча (относительно base — папки exe).
 const BACKUP_DIR: &str = r"backup\last_patch";
@@ -15,32 +16,7 @@ const BACKUP_DIR: &str = r"backup\last_patch";
 pub struct DownlinkState {
     response: String,
     /// Отчёт последнего разбора/применения (показ + кнопки).
-    report: Option<Report>,
-}
-
-/// Результат разбора/применения для показа в UI.
-struct Report {
-    parse_errors: Vec<(Option<String>, String)>,
-    parse_warnings: Vec<String>,
-    applied: Vec<String>,
-    failed: Vec<(String, String)>,
-    backed_up: usize,
-    /// Валидные подготовленные изменения (кнопка «применить только валидные»).
-    valid_pending: Option<Vec<PreparedChange>>,
-    can_undo: bool,
-    status: Option<String>,
-}
-
-impl Report {
-    /// Есть ли что показывать (зеркало условия раннего выхода `draw_report`).
-    fn has_content(&self) -> bool {
-        !self.parse_errors.is_empty()
-            || !self.parse_warnings.is_empty()
-            || !self.applied.is_empty()
-            || !self.failed.is_empty()
-            || self.valid_pending.is_some()
-            || self.status.is_some()
-    }
+    report: Option<PatchReport>,
 }
 
 impl DownlinkState {
@@ -53,7 +29,7 @@ impl DownlinkState {
         // Поле занимает остаток панели (минус ряд кнопок и место под отчёт):
         // фиксированный desired_rows задавал минимум ВЫСОТЫ панели, и
         // разделитель «отпрыгивал» к минимальной высоте контента.
-        let report_space = if self.report.as_ref().is_some_and(Report::has_content) {
+        let report_space = if self.report.as_ref().is_some_and(PatchReport::has_content) {
             170.0
         } else {
             0.0
@@ -131,61 +107,35 @@ impl DownlinkState {
             .auto_shrink(false)
             .max_height(150.0)
             .show(ui, |ui| {
-                if let Some(status) = &rep.status {
-                    ui.label(egui::RichText::new(status).strong());
-                }
-                if !rep.parse_errors.is_empty() {
-                    ui.label(
-                        egui::RichText::new(format!(
-                            "Ошибки разбора ({}):",
-                            rep.parse_errors.len()
-                        ))
-                        .color(egui::Color32::LIGHT_RED)
-                        .strong(),
-                    );
-                    for (path, reason) in &rep.parse_errors {
-                        let who = path.as_deref().unwrap_or("(без пути)");
-                        ui.label(
-                            egui::RichText::new(format!("{who}: {reason}"))
-                                .color(egui::Color32::LIGHT_RED),
-                        );
+                // Копирование отчёта: без него ошибку нельзя перенести в чат
+                // LLM (жалоба владельца 27.11.26). Текст — из SSOT-форматтера.
+                if style::outline_button(ui, "Копировать отчёт", true, style::BLUE) {
+                    let text = rep.to_text();
+                    match crate::clipboard::copy_text(&text) {
+                        Ok(()) => log::info!(
+                            "downlink: отчёт скопирован в буфер ({} симв.)",
+                            text.chars().count()
+                        ),
+                        Err(e) => log::error!("downlink: отчёт не скопирован: {e}"),
                     }
                 }
-                for w in &rep.parse_warnings {
-                    ui.label(egui::RichText::new(format!("⚠ {w}")).color(egui::Color32::YELLOW));
-                }
-                if !rep.applied.is_empty() {
-                    ui.label(
-                        egui::RichText::new(format!("Применено ({}):", rep.applied.len()))
-                            .color(egui::Color32::LIGHT_GREEN)
-                            .strong(),
-                    );
-                    for rel in &rep.applied {
-                        ui.label(format!("✓ {rel}"));
-                    }
-                }
-                if !rep.failed.is_empty() {
-                    ui.label(
-                        egui::RichText::new(format!("Ошибки ({}):", rep.failed.len()))
-                            .color(egui::Color32::LIGHT_RED)
-                            .strong(),
-                    );
-                    for (path, reason) in &rep.failed {
-                        ui.label(
-                            egui::RichText::new(format!("✗ {path}: {reason}"))
-                                .color(egui::Color32::LIGHT_RED),
-                        );
-                    }
-                }
-                if rep.backed_up > 0 {
-                    ui.weak(format!("в бэкапе файлов: {} (Undo вернёт всё)", rep.backed_up));
+                // Построчно по SSOT-тонам: «✓ применено» зелёное, ошибки красные —
+                // один цвет на весь отчёт красил успех красным (жалоба 27.11.26).
+                // Статус приходит первой строкой из `lines()` — отдельно не дублируем.
+                for line in rep.lines() {
+                    let mut rich = egui::RichText::new(&line.text);
+                    rich = match line.tone {
+                        LineTone::Success => rich.color(egui::Color32::LIGHT_GREEN),
+                        LineTone::Danger => rich.color(egui::Color32::LIGHT_RED),
+                        LineTone::Warning => rich.color(egui::Color32::YELLOW),
+                        LineTone::Muted => rich.weak(),
+                        LineTone::Normal => rich,
+                    };
+                    ui.label(rich);
                 }
 
                 // «Применить только валидные»: готовые prepared-изменения ждут кнопки.
                 if rep.valid_pending.is_some() {
-                    let count = rep.valid_pending.as_ref().map_or(0, |p| p.len());
-                    let total = count + rep.failed.len();
-                    ui.label(format!("Валидных изменений: {count} из {total}"));
                     ui.add_space(4.0);
                     if ui.button("Применить только валидные").clicked() {
                         apply_valid = true;
@@ -199,114 +149,33 @@ impl DownlinkState {
         }
     }
 
-    /// Полный цикл: parse → dry-run всех изменений. При ошибках на диск не
-    /// пишется ничего; валидные ждут решения владельца.
+    /// Полный цикл: разбор → dry-run всех изменений → запись. Чистый разбор
+    /// пишет сразу; при ошибках на диск не пишется ничего — валидные ждут
+    /// решения владельца (кнопка «Применить только валидные»).
     fn apply(&mut self, root: &Path, base: &Path) {
-        let parsed = parse(&self.response);
-        for w in &parsed.warnings {
-            log::warn!("патч: {w}");
+        let mut rep = dry_run(root, &self.response);
+        if rep.valid_pending.is_some() && rep.status.is_none() {
+            // Чистый разбор: применяем сразу все блоки.
+            let prepared = rep.valid_pending.take().unwrap_or_default();
+            rep = apply_prepared(root, &backup_root(base), prepared, rep);
         }
-        if !parsed.errors.is_empty() {
-            for e in &parsed.errors {
-                log::error!("патч: {}: {}", e.path.as_deref().unwrap_or("(без пути)"), e.reason);
-            }
-            self.report = Some(Report {
-                parse_errors: parsed
-                    .errors
-                    .iter()
-                    .map(|e| (e.path.clone(), e.reason.clone()))
-                    .collect(),
-                parse_warnings: parsed.warnings,
-                applied: vec![],
-                failed: vec![],
-                backed_up: 0,
-                valid_pending: None,
-                can_undo: false,
-                status: Some("на диск ничего не записано".to_string()),
-            });
-            return;
-        }
-        if parsed.changes.is_empty() {
-            self.report = Some(empty_report(
-                "в ответе нет блоков изменений (<<<FILE: …>>> или <<<DELETE_FILE: …>>>)",
-            ));
-            return;
-        }
-
-        let mut ok: Vec<PreparedChange> = Vec::new();
-        let mut errs: Vec<(String, String)> = Vec::new();
-        for change in &parsed.changes {
-            match prepare(root, change) {
-                Ok(p) => ok.push(p),
-                Err(e) => {
-                    log::error!("патч {}: {}", e.path, e.reason);
-                    errs.push((e.path.clone(), e.reason.clone()));
-                }
-            }
-        }
-
-        if !errs.is_empty() {
-            let valid = if ok.is_empty() { None } else { Some(ok) };
-            self.report = Some(Report {
-                parse_errors: vec![],
-                parse_warnings: parsed.warnings,
-                applied: vec![],
-                failed: errs,
-                backed_up: 0,
-                valid_pending: valid,
-                can_undo: false,
-                status: Some("на диск ничего не записано".to_string()),
-            });
-            return;
-        }
-        self.run_apply(ok, root, base, parsed.warnings);
+        self.report = Some(rep);
     }
 
     fn apply_valid_only(&mut self, root: &Path, base: &Path) {
         let Some(rep) = self.report.as_mut() else { return };
         let Some(prepared) = rep.valid_pending.take() else { return };
-        let warnings = std::mem::take(&mut rep.parse_warnings);
-        self.run_apply(prepared, root, base, warnings);
-    }
-
-    /// Фаза 2: запись (внутри — бэкап и полный откат при ошибке записи).
-    fn run_apply(
-        &mut self,
-        prepared: Vec<PreparedChange>,
-        root: &Path,
-        base: &Path,
-        parse_warnings: Vec<String>,
-    ) {
-        let backup_root = backup_root(base);
-        let report: ApplyReport = apply(root, &backup_root, &prepared);
-        log::info!(
-            "патч применён: {}, ошибок {}, в бэкапе {}",
-            report.applied.len(),
-            report.failed.len(),
-            report.backed_up.len()
-        );
-        for f in &report.failed {
-            log::error!("патч {}: {}", f.path, f.reason);
-        }
-        let status = if report.failed.is_empty() {
-            Some(format!("применено файлов: {}", report.applied.len()))
-        } else {
-            Some("запись не выполнена (полный откат) — см. ошибки".to_string())
-        };
-        self.report = Some(Report {
-            parse_errors: vec![],
-            parse_warnings,
-            applied: report.applied,
-            failed: report
-                .failed
-                .into_iter()
-                .map(|f| (f.path, f.reason))
-                .collect(),
-            backed_up: report.backed_up.len(),
+        let ctx = PatchReport {
+            parse_errors: std::mem::take(&mut rep.parse_errors),
+            parse_warnings: std::mem::take(&mut rep.parse_warnings),
+            applied: Vec::new(),
+            failed: std::mem::take(&mut rep.failed),
+            backed_up: 0,
             valid_pending: None,
-            can_undo: !report.backed_up.is_empty(),
-            status,
-        });
+            can_undo: false,
+            status: None,
+        };
+        self.report = Some(apply_prepared(root, &backup_root(base), prepared, ctx));
     }
 
     fn undo(&mut self, root: &Path, base: &Path) {
@@ -330,17 +199,4 @@ impl DownlinkState {
 
 fn backup_root(base: &Path) -> PathBuf {
     base.join(BACKUP_DIR)
-}
-
-fn empty_report(status: &str) -> Report {
-    Report {
-        parse_errors: vec![],
-        parse_warnings: vec![],
-        applied: vec![],
-        failed: vec![],
-        backed_up: 0,
-        valid_pending: None,
-        can_undo: false,
-        status: Some(status.to_string()),
-    }
 }
