@@ -92,18 +92,12 @@ pub fn build_prompt(
         parts.push(SECTION_SEP.to_string());
     }
 
-    // 2) Структура проекта (если включена).
-    if let Some(structure) = structure_text {
-        if !structure.trim().is_empty() {
-            parts.push(structure);
-            parts.push("\n\n---\nСодержимое выбранных файлов:\n---\n\n".to_string());
-        } else {
-            warnings.push("структура проекта пуста — не включена".to_string());
-        }
-    }
-
-    // 3) Блоки файлов (формат v2: путь и в открывающем, и в закрывающем теге).
+    // 2) Блоки файлов (формат v2: путь и в открывающем, и в закрывающем теге).
+    // Читаются ДО структуры: заголовок «Содержимое выбранных файлов:» включается
+    // только при непустых блоках (баг 28.11.26: при одной структуре в конце
+    // промпта оставался висячий заголовок с пустотой).
     let mut blocks: Vec<String> = Vec::new();
+    let mut file_warnings: Vec<String> = Vec::new();
     for file in selected {
         match fs::read_to_string(root.join(&file.rel_path)) {
             Ok(content) => {
@@ -113,12 +107,25 @@ pub fn build_prompt(
                 ));
                 file_count += 1;
             }
-            Err(e) => warnings.push(format!("{}: не прочитан ({e})", file.rel_path)),
+            Err(e) => file_warnings.push(format!("{}: не прочитан ({e})", file.rel_path)),
+        }
+    }
+
+    // 3) Структура проекта (если включена) + заголовок файлов только при блоках.
+    if let Some(structure) = structure_text {
+        if !structure.trim().is_empty() {
+            parts.push(structure);
+            if !blocks.is_empty() {
+                parts.push("\n\n---\nСодержимое выбранных файлов:\n---\n\n".to_string());
+            }
+        } else {
+            warnings.push("структура проекта пуста — не включена".to_string());
         }
     }
     if !blocks.is_empty() {
         parts.push(blocks.join("\n\n"));
     }
+    warnings.extend(file_warnings);
 
     PromptResult {
         text: parts.join("").trim().to_string(),

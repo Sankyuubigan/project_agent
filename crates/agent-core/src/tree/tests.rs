@@ -175,6 +175,27 @@ fn prompt_warns_on_unreadable_file() {
 }
 
 #[test]
+fn prompt_structure_without_files_has_no_files_header() {
+    let root = tempdir().unwrap();
+    // Баг 28.11.26: при одной структуре (без файлов) в конце промпта оставался
+    // висячий заголовок «Содержимое выбранных файлов:» с пустотой.
+    let result = build_prompt(root.path(), &[], Some("СТРУКТУРА".to_string()), &[]);
+    assert_eq!(result.text, "СТРУКТУРА");
+    assert_eq!(result.file_count, 0);
+}
+
+#[test]
+fn prompt_unreadable_files_leave_no_files_header() {
+    let root = tempdir().unwrap();
+    // Файлы отмечены, но все нечитаемы → блоков нет → заголовка тоже быть не должно.
+    let selected = vec![entry("ghost.txt", FileStatus::Ok)];
+    let result = build_prompt(root.path(), &selected, Some("СТРУКТУРА".to_string()), &[]);
+    assert_eq!(result.text, "СТРУКТУРА");
+    assert_eq!(result.file_count, 0);
+    assert!(result.warnings.iter().any(|w| w.contains("ghost.txt")));
+}
+
+#[test]
 fn instruction_missing_file_is_error() {
     let root = tempdir().unwrap();
     let err = load_instruction(&root.path().join("doc/nope.md")).unwrap_err();

@@ -406,12 +406,18 @@ impl UplinkState {
             self.status = Some(msg);
             return;
         }
-        match clipboard::copy_text(&text) {
-            Ok(()) => {
+        // Буфер: md-файл + текст одновременно (Ctrl+V в чате прикрепит файл,
+        // в обычном поле вставится текст).
+        let stem = clipboard::prompt_stem(self.root.as_deref());
+        match clipboard::copy_markdown_file(base, &stem, &text) {
+            Ok(path) => {
                 let mut msg = format!(
-                    "скопировано: {} файлов, {} символов",
+                    "скопировано: {} файлов, {} символов → {} (файл + текст в буфере)",
                     project.file_count,
-                    text.len()
+                    text.len(),
+                    path.file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_default()
                 );
                 if self.include_selected && self.checked.is_empty() {
                     msg.push_str("; файлы проекта: ни один не отмечен");

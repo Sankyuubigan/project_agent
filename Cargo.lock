@@ -2100,6 +2100,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "66b7e2430c6dff6a955451e2cfc438f09cea1965a9d6f87f7e3b90decc014099"
 
 [[package]]
+name = "engine-proc-util"
+version = "0.1.0"
+dependencies = [
+ "log",
+]
+
+[[package]]
 name = "enum-iterator"
 version = "2.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4849,11 +4856,13 @@ name = "llama-engine-core"
 version = "0.1.0"
 dependencies = [
  "downloader-core",
+ "engine-proc-util",
  "futures-util",
  "json-store",
  "log",
  "minijinja",
  "nvml-wrapper",
+ "platform-contract",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
@@ -6489,6 +6498,14 @@ name = "pkg-config"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
+
+[[package]]
+name = "platform-contract"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "serde",
+]
 
 [[package]]
 name = "plist"
