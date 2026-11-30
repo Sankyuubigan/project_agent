@@ -150,6 +150,31 @@ fn close_block(block: &mut OpenBlock, end_path: String, line_no: usize, out: &mu
     }
 }
 
+/// Обратный рендер изменения в блок «Умного Markdown» — для отчёта: модель
+/// получает исходный текст битого блока и чинит только его, а не пересылает
+/// весь набор файлов заново (жалоба владельца 30.11.26).
+pub fn render_change(change: &FileChange) -> String {
+    let path = &change.path;
+    match &change.kind {
+        ChangeKind::Whole { content } => {
+            format!("<<<FILE: {path}>>>\n{content}\n<<<END_FILE: {path}>>>")
+        }
+        ChangeKind::Edits { edits } => {
+            let mut out = format!("<<<FILE: {path}>>>\n");
+            for edit in edits {
+                out.push_str("<<<<<<< SEARCH\n");
+                out.push_str(&edit.search);
+                out.push_str("\n=======\n");
+                out.push_str(&edit.replace);
+                out.push_str("\n>>>>>>> REPLACE\n");
+            }
+            out.push_str(&format!("<<<END_FILE: {path}>>>"));
+            out
+        }
+        ChangeKind::Delete => format!("<<<DELETE_FILE: {path}>>>"),
+    }
+}
+
 /// Тег удаления: путь валиден → изменение Delete; иначе ошибка.
 fn handle_delete(path: &str, out: &mut ParsedResponse) {
     match validate_path(path) {

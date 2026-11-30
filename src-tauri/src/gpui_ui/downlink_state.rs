@@ -61,6 +61,7 @@ impl DownlinkState {
             parse_warnings: std::mem::take(&mut rep.parse_warnings),
             applied: Vec::new(),
             failed: std::mem::take(&mut rep.failed),
+            failed_blocks: std::mem::take(&mut rep.failed_blocks),
             backed_up: 0,
             valid_pending: None,
             can_undo: false,

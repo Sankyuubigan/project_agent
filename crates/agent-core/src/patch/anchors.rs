@@ -132,20 +132,62 @@ fn diff_hint(content_n: &str, search_n: &str) -> Option<String> {
         ));
     }
     for (i, sl) in search_lines.iter().enumerate() {
-        let cl = lines[best_start + i];
-        if cl.trim_end() != sl.trim_end() {
+        let cl = lines[best_start + i].trim_end();
+        let sl = sl.trim_end();
+        if cl != sl {
+            // Окно ВОКРУГ первого различающегося символа, а не первые 120
+            // символов строки: реальное расхождение часто дальше 120-го
+            // символа, и обрезанные начала выглядели одинаковыми — модель
+            // не понимала, что чинить (кейс владельца 30.11.26, core_rules.md).
+            let (file_win, search_win, at) = diff_window(cl, sl, DIFF_WINDOW_RADIUS);
             return Some(format!(
                 "ближайшее совпадение со строки файла {} ({} из {} строк SEARCH совпали); \
-                 первое расхождение — файл: «{}», SEARCH: «{}»",
-                best_start + i + 1,
+                 первое расхождение — строка {} из {}, символ {}: файл: «{}», SEARCH: «{}»",
+                best_start + 1,
                 best_score,
                 search_lines.len(),
-                truncate_line(cl, 120),
-                truncate_line(sl, 120),
+                i + 1,
+                search_lines.len(),
+                at + 1,
+                file_win,
+                search_win,
             ));
         }
     }
     None
+}
+
+/// Сколько символов показывать слева и справа от расхождения.
+const DIFF_WINDOW_RADIUS: usize = 60;
+
+/// Окно строк вокруг первого различающегося символа (по символам, не байтам).
+/// Возвращает (окно файла, окно SEARCH, индекс расхождения с нуля). Одно из
+/// окон может быть короче — когда строка кончилась раньше расхождения.
+fn diff_window(file_line: &str, search_line: &str, radius: usize) -> (String, String, usize) {
+    let file: Vec<char> = file_line.chars().collect();
+    let search: Vec<char> = search_line.chars().collect();
+    let mut at = 0usize;
+    while at < file.len() && at < search.len() && file[at] == search[at] {
+        at += 1;
+    }
+    let start = at.saturating_sub(radius);
+    let end = at.saturating_add(radius);
+    (char_window(&file, start, end), char_window(&search, start, end), at)
+}
+
+/// Срез символов `start..end` с маркерами обрезки `…`.
+fn char_window(chars: &[char], start: usize, end: usize) -> String {
+    let end = end.min(chars.len());
+    let start = start.min(end);
+    let mut out = String::new();
+    if start > 0 {
+        out.push('…');
+    }
+    out.extend(&chars[start..end]);
+    if end < chars.len() {
+        out.push('…');
+    }
+    out
 }
 
 /// Обрезка строки для подсказки (по символам, не байтам — пути/кириллица).

@@ -8,7 +8,7 @@ use tempfile::tempdir;
 use super::anchors::apply_edit;
 use super::applier::{apply, prepare, undo_last};
 use super::models::{ChangeKind, PatchError, PreparedKind};
-use super::parser::parse;
+use super::parser::{parse, render_change};
 use super::report::{apply_prepared, dry_run, PatchReport};
 
 // ---------------------------------------------------------------- парсер
@@ -180,6 +180,26 @@ fn anchor_not_found_hint_shows_mismatch() {
 fn anchor_ambiguous() {
     let err = apply_edit("x\nold\ny\nold\nz", "old", "new").unwrap_err();
     assert!(matches!(err, super::anchors::AnchorError::Ambiguous { count: 2 }));
+}
+
+/// Кейс владельца 30.11.26 (core_rules.md): различие ДАЛЬШЕ 120-го символа —
+/// подсказка обязана показать окно вокруг расхождения, иначе обе строки в
+/// отчёте выглядят одинаковыми и модель не понимает, что чинить.
+#[test]
+fn anchor_not_found_hint_shows_far_mismatch() {
+    let prefix = "- **Vanilla-хост (без npm/бандлера):** JS плагина (включая web-component `<logs-panel>`) доставляется официальным стандартным путём, и это довольно длинное продолжение текста, чтобы расхождение оказалось далеко";
+    assert!(prefix.chars().count() > 120, "префикс должен превышать окно обрезки");
+    let file_line = format!("{prefix}, файл-версия.");
+    let search_line = format!("{prefix}, SEARCH-версия.");
+    let content = format!("общая строка\n{file_line}\nобщий хвост\n");
+    let search = format!("общая строка\n{search_line}\nобщий хвост\n");
+    let err = apply_edit(&content, &search, "x").unwrap_err();
+    let reason = err.reason();
+    assert!(
+        reason.contains("файл-версия") && reason.contains("SEARCH-версия"),
+        "окно вокруг расхождения не показано: {reason}"
+    );
+    assert!(reason.contains("символ"), "нет номера символа: {reason}");
 }
 
 // ---------------------------------------------------------------- аплаер
@@ -422,4 +442,132 @@ fn report_to_text_contains_paths_and_reasons() {
     assert!(text.contains("на диск ничего не записано"));
     assert!(text.contains("app/src/client/App.tsx: строка 4617: незакрытый блок"));
     assert!(text.contains("✗ c.txt: файл не существует"));
+}
+
+// -------------------------------------------------- честный статус и блоки для модели (30.11.26)
+
+/// Баг владельца: 9 файлов записаны, 1 блок не подготовлен — статус НЕ должен
+/// говорить «полный откат» (ложь), но обязан назвать пропущенный блок.
+#[test]
+fn partial_apply_status_is_not_full_rollback() {
+    let root = tempdir().unwrap();
+    let backup = tempdir().unwrap();
+    make_file(root.path(), "a.txt", "old\n");
+    let text = "\
+<<<FILE: a.txt>>>
+<<<<<<< SEARCH
+old
+=======
+new
+>>>>>>> REPLACE
+<<<END_FILE: a.txt>>>
+<<<FILE: core_rules.md>>>
+<<<<<<< SEARCH
+нет такой строки
+=======
+x
+>>>>>>> REPLACE
+<<<END_FILE: core_rules.md>>>";
+    let mut rep = dry_run(root.path(), text);
+    assert_eq!(rep.failed.len(), 1, "правка не подготовлена: {:?}", rep.failed);
+    let pending = rep.valid_pending.take().expect("a.txt подготовлен");
+    let after = apply_prepared(root.path(), backup.path(), pending, rep);
+    let status = after.status.as_deref().unwrap_or_default();
+    assert!(
+        !status.contains("полный откат"),
+        "ложный «полный откат» при записанных файлах: {status}"
+    );
+    assert!(status.contains("применено файлов: 1"), "статус: {status}");
+    assert!(status.contains("пропущено"), "статус: {status}");
+    assert_eq!(after.applied, vec!["a.txt".to_string()]);
+    assert_eq!(fs::read_to_string(root.path().join("a.txt")).unwrap(), "new\n");
+}
+
+/// Отчёт несёт исходный текст битого блока: модель чинит один блок, а не весь набор.
+#[test]
+fn report_carries_failed_block_for_llm() {
+    let root = tempdir().unwrap();
+    make_file(root.path(), "b.txt", "old b\n");
+    let text = "\
+<<<FILE: b.txt>>>
+<<<<<<< SEARCH
+нет такой строки
+=======
+new b
+>>>>>>> REPLACE
+<<<END_FILE: b.txt>>>";
+    let rep = dry_run(root.path(), text);
+    assert_eq!(rep.failed_blocks.len(), 1, "{:?}", rep.failed_blocks);
+    assert_eq!(rep.failed_blocks[0].0, "b.txt");
+    let block = &rep.failed_blocks[0].1;
+    assert!(block.contains("<<<FILE: b.txt>>>"), "блок без открывающего тега: {block}");
+    assert!(block.contains("<<<<<<< SEARCH"), "блок без SEARCH: {block}");
+    assert!(block.contains("нет такой строки"), "блок без исходного SEARCH: {block}");
+    assert!(block.contains("<<<END_FILE: b.txt>>>"), "блок без закрывающего тега: {block}");
+
+    let text_out = rep.to_text();
+    assert!(
+        text_out.contains("ТОЛЬКО эти блоки"),
+        "нет указания пересылать только битые блоки: {text_out}"
+    );
+    assert!(text_out.contains("<<<FILE: b.txt>>>"), "в отчёте нет блока: {text_out}");
+}
+
+/// Полный откат записи: статус честный, но блоки в отчёт НЕ попадают —
+/// причина на диске, а не в тексте ответа (пересылка тех же файлов не поможет).
+#[test]
+fn write_failure_marks_full_rollback_without_block_dump() {
+    let root = tempdir().unwrap();
+    let backup = tempdir().unwrap();
+    // Каталог вместо файла: atomic_write не сможет переименовать.
+    fs::create_dir_all(root.path().join("blocker.txt")).unwrap();
+    let text = "\
+<<<FILE: ok.txt>>>
+ok
+<<<END_FILE: ok.txt>>>
+<<<FILE: blocker.txt>>>
+x
+<<<END_FILE: blocker.txt>>>";
+    let mut rep = dry_run(root.path(), text);
+    assert!(rep.failed.is_empty(), "{:?}", rep.failed);
+    let pending = rep.valid_pending.take().expect("блоки подготовлены");
+    let after = apply_prepared(root.path(), backup.path(), pending, rep);
+    let status = after.status.as_deref().unwrap_or_default();
+    assert!(status.contains("полный откат"), "статус: {status}");
+    assert!(after.failed_blocks.is_empty(), "блоки при отказе записи не нужны: {:?}", after.failed_blocks);
+    assert!(after.applied.is_empty(), "запись откачена целиком");
+    assert!(!root.path().join("ok.txt").exists(), "ok.txt должен быть откачен");
+}
+
+/// Рендер блока: round-trip — parse(render_change(x)) даёт то же изменение.
+#[test]
+fn render_change_roundtrip() {
+    let whole = super::models::FileChange {
+        path: "a.txt".to_string(),
+        kind: ChangeKind::Whole { content: "line1\nline2".to_string() },
+    };
+    let parsed = parse(&render_change(&whole));
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+    assert_eq!(parsed.changes, vec![whole]);
+
+    let edits = super::models::FileChange {
+        path: "b.txt".to_string(),
+        kind: ChangeKind::Edits {
+            edits: vec![super::models::Edit {
+                search: "old\nold2".to_string(),
+                replace: "new\nnew2".to_string(),
+            }],
+        },
+    };
+    let parsed = parse(&render_change(&edits));
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+    assert_eq!(parsed.changes, vec![edits]);
+
+    let delete = super::models::FileChange {
+        path: "c.txt".to_string(),
+        kind: ChangeKind::Delete,
+    };
+    assert_eq!(render_change(&delete), "<<<DELETE_FILE: c.txt>>>");
+    let parsed = parse(&render_change(&delete));
+    assert_eq!(parsed.changes, vec![delete]);
 }

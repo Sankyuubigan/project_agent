@@ -23,5 +23,5 @@ pub use models::{
     ApplyReport, ChangeKind, Edit, FileChange, FilePatchError, PatchError, ParsedResponse,
     PreparedChange, PreparedKind,
 };
-pub use parser::parse;
+pub use parser::{parse, render_change};
 pub use report::{apply_prepared, dry_run, LineTone, PatchReport, ReportLine};
