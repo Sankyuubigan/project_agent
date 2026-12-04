@@ -12,6 +12,9 @@
 ## Структура
 
 - `crates/agent-core` — чистое ядро (парсер/аплаер, сканер, токены, сборщик промпта). БЕЗ tauri/egui.
+  Скан/структура/сборка промпта (`tree::{scanner,structure,prompt}`) — тонкие реэкспорты SSOT-крейта
+  `D:\Projects\cross-app-plugins\tools\context-pack-tools` (тот же, что у CLI `agent-tools pack`);
+  host-специфика (инструкции `doc/*.md`) — `tree/instruction.rs`. Менять формат — только в крейте.
 - `src-tauri` — окно, egui UI, буфер, конфиг, черновик. Связь с ядром — аргументы + enum UiMessage/CoreEvent.
 - `doc/` — инструкции методов (живые md-файлы рядом с exe, НЕ вшиты в бинарник).
 - Плагины: path-депы в `D:\Projects\cross-app-plugins\` (logs — канонический логгер; egui — вендоренный, патчен: буфер через arboard).

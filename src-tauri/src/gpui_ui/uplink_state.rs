@@ -7,9 +7,10 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 
-use agent_core::tree::prompt::{build_prompt, CHANGES_FILE, PLAN_FILE, InstructionSlot};
+use agent_core::tree::prompt::{
+    pack, PackRequest, StructureMode, CHANGES_FILE, InstructionSlot, PLAN_FILE,
+};
 use agent_core::tree::scanner::{FileEntry, FileStatus, ScanOutput};
-use agent_core::tree::structure::{generate_all, generate_selected};
 use agent_core::tree::tokens::spaced;
 
 use super::draft_state::DraftState;
@@ -322,21 +323,19 @@ impl UplinkState {
             _ => Vec::new(),
         };
 
-        let structure = if self.structure_checked {
-            self.root.as_ref().and_then(|root| {
-                if self.structure_all {
-                    generate_all(root)
-                } else {
-                    let rels: Vec<String> = self.checked.iter().cloned().collect();
-                    let root_name = root
-                        .file_name()
-                        .map(|n| n.to_string_lossy().to_string())
-                        .unwrap_or_default();
-                    generate_selected(&root_name, &rels)
-                }
-            })
+        // Режим структуры: без корня структура невозможна (пустой Path сканировал
+        // бы cwd), поэтому при root=None принудительно None.
+        let structure = match (self.root.as_ref(), self.structure_checked, self.structure_all) {
+            (Some(_), true, true) => StructureMode::All,
+            (Some(_), true, false) => StructureMode::Selected,
+            _ => StructureMode::None,
+        };
+        // Для режима Selected структура строится по ОТМЕЧЕННЫМ путям, даже если
+        // мастер-чекбокс исключил их содержимое из текста (прежнее поведение).
+        let structure_paths: Vec<String> = if structure == StructureMode::Selected {
+            self.checked.iter().cloned().collect()
         } else {
-            None
+            Vec::new()
         };
 
         // Инструкции в порядке UI: выдача изменений, затем режим плана.
@@ -368,12 +367,17 @@ impl UplinkState {
         }
         // Пустая заглушка root безопасна: при пустом selected чтений файлов нет.
         let empty_root = PathBuf::new();
-        let project = build_prompt(
-            self.root.as_deref().unwrap_or(&empty_root),
-            &selected,
+        let project = pack(&PackRequest {
+            root: self.root.as_deref().unwrap_or(&empty_root),
+            selected: &selected,
             structure,
-            &instructions,
-        );
+            structure_paths: if structure == StructureMode::Selected {
+                Some(&structure_paths)
+            } else {
+                None
+            },
+            instructions: &instructions,
+        });
         for w in &project.warnings {
             log::warn!("промпт: {w}");
         }
