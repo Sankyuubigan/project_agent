@@ -13,17 +13,17 @@
 
 use std::path::Path;
 
-use agent_core::config::{self, AppConfig, UiBackend};
+use agent_core::config::{self, AppConfig, TokenCounter, UiBackend};
 use agent_core::tree::repomap::DEFAULT_TOOL;
 use my_gpui_kit::component::button::{Button, ButtonVariants};
 use my_gpui_kit::component::radio::RadioGroup;
 use my_gpui_kit::component::select::SelectState;
-use my_gpui_kit::component::{ActiveTheme, h_flex};
+use my_gpui_kit::component::{h_flex, ActiveTheme};
 use my_gpui_kit::llama_settings::{build_model_items, make_model_select, selected_model_index};
 use my_gpui_kit::{
-    AnyElement, AppCard, Context, Div, Entity, InteractiveElement as _, IntoElement,
+    div, px, AnyElement, AppCard, Context, Div, Entity, InteractiveElement as _, IntoElement,
     LlamaModelItem, LlamaSettingsCard, ParentElement as _, PathPromptOptions, SharedString,
-    StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, div, px,
+    StatefulInteractiveElement as _, Styled as _, WeakEntity, Window,
 };
 use plugin_llama_engine::engine::config::EngineConfig;
 
@@ -42,7 +42,11 @@ pub struct SettingsState {
 
 impl SettingsState {
     pub fn load(base: &Path) -> Self {
-        Self { cfg: config::load(base), engine: None, select: None }
+        Self {
+            cfg: config::load(base),
+            engine: None,
+            select: None,
+        }
     }
 
     /// Перечитать конфиг плагина (модели могли поменяться извне).
@@ -166,6 +170,7 @@ pub fn render(root: &mut RootView, cx: &mut Context<RootView>) -> AnyElement {
         .max_w(px(920.0))
         .overflow_y_scroll()
         .child(backend_card(root, cx))
+        .child(counter_card(root, cx))
         .child(engine_card(root, cx))
         .child(model_card(root, cx))
         .child(manual_model_card(root, cx))
@@ -190,7 +195,10 @@ fn backend_card(root: &mut RootView, cx: &Context<RootView>) -> AppCard {
                         0 => UiBackend::Egui,
                         _ => UiBackend::Gpui,
                     };
-                    log::info!("GPUI: выбран движок интерфейса — {}", root.backend_selection);
+                    log::info!(
+                        "GPUI: выбран движок интерфейса — {}",
+                        root.backend_selection
+                    );
                     cx.notify();
                 })),
         )
@@ -214,6 +222,39 @@ fn backend_card(root: &mut RootView, cx: &Context<RootView>) -> AppCard {
                     }
                 })),
         )
+}
+
+/// Карточка «Подсчёт токенов»: словарь для чисел дерева и «Выделено токенов»
+/// (паритет egui draw_counter_card; дефолт — Gemma, решение владельца 05.12.26).
+/// Выбор сохраняется сразу; числа старого словаря сбрасываются в Main-стейте
+/// (синхронизация — `MainState::drain_pending`).
+fn counter_card(root: &mut RootView, cx: &Context<RootView>) -> AppCard {
+    let counters = TokenCounter::all();
+    let selected = counters
+        .iter()
+        .position(|c| *c == root.settings.cfg.token_counter)
+        .unwrap_or(0);
+    let labels: Vec<&str> = counters.iter().map(|c| c.label()).collect();
+    card("Подсчёт токенов")
+        .child(
+            RadioGroup::vertical("token_counter_radio")
+                .children(labels)
+                .selected_index(Some(selected))
+                .on_change(cx.listener(|root: &mut RootView, idx: &usize, _, cx| {
+                    let Some(counter) = TokenCounter::all().get(*idx).copied() else {
+                        log::error!("GPUI: счётчик токенов: индекс {idx} вне списка");
+                        return;
+                    };
+                    log::info!("GPUI: счётчик токенов — {counter}");
+                    root.settings
+                        .persist(&root.base, |cfg| cfg.token_counter = counter);
+                    cx.notify();
+                })),
+        )
+        .child(div().text_color(cx.theme().muted_foreground).child(
+            "Gemma 4 — 262k-словарь семейства Gemini, ближе всего к счёту сайта \
+                     (дефолт). o200k — прежний счётчик GPT-4o, занижает относительно Gemini.",
+        ))
 }
 
 /// Карточка «Плагин llama-engine»: параметры движка + счётчик моделей.
@@ -242,29 +283,32 @@ fn engine_card(root: &mut RootView, cx: &Context<RootView>) -> AppCard {
                 .child(kv_row(
                     cx,
                     "Источник:",
-                    engine.engine_source.as_deref().unwrap_or("ggml-org (дефолт)"),
+                    engine
+                        .engine_source
+                        .as_deref()
+                        .unwrap_or("ggml-org (дефолт)"),
                 ))
                 .child(kv_row(
                     cx,
                     "Вариант:",
                     engine.engine_variant.as_deref().unwrap_or("авто"),
                 ));
-            let existing = engine.models.iter().filter(|m| Path::new(m).is_file()).count();
-            card = card.child(
-                div()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(SharedString::from(format!(
-                        "Моделей в списке: {} (файлов на диске: {})",
-                        engine.models.len(),
-                        existing
-                    ))),
-            );
+            let existing = engine
+                .models
+                .iter()
+                .filter(|m| Path::new(m).is_file())
+                .count();
+            card = card.child(div().text_color(cx.theme().muted_foreground).child(
+                SharedString::from(format!(
+                    "Моделей в списке: {} (файлов на диске: {})",
+                    engine.models.len(),
+                    existing
+                )),
+            ));
             if engine.models.is_empty() {
-                card = card.child(
-                    div()
-                        .text_color(cx.theme().danger)
-                        .child("Список моделей пуст — добавь модели в плагин (через его основное приложение)."),
-                );
+                card = card.child(div().text_color(cx.theme().danger).child(
+                    "Список моделей пуст — добавь модели в плагин (через его основное приложение).",
+                ));
             }
             card = card.child(
                 Button::new("engine_refresh")
@@ -311,24 +355,26 @@ fn model_card(root: &mut RootView, cx: &Context<RootView>) -> AnyElement {
 fn manual_model_card(root: &mut RootView, cx: &Context<RootView>) -> AppCard {
     let mut card = card("Модель вручную");
     let mut row = h_flex().gap_2().child(
-        Button::new("model_pick_gguf").label("Другой GGUF…").on_click(
-            cx.listener(|_root: &mut RootView, _, _, cx| {
+        Button::new("model_pick_gguf")
+            .label("Другой GGUF…")
+            .on_click(cx.listener(|_root: &mut RootView, _, _, cx| {
                 pick_file(cx, "выбор модели", |root, path| {
                     log::info!("настройки: модель указана вручную: {path}");
-                    root.settings.persist(&root.base, |cfg| cfg.ai_model_path = Some(path));
+                    root.settings
+                        .persist(&root.base, |cfg| cfg.ai_model_path = Some(path));
                 });
-            }),
-        ),
+            })),
     );
     if root.settings.cfg.ai_model_path.is_some() {
         row = row.child(
-            Button::new("model_reset").label("Сбросить («первая доступная»)").on_click(
-                cx.listener(|root: &mut RootView, _, window, cx| {
-                    root.settings.persist(&root.base, |cfg| cfg.ai_model_path = None);
+            Button::new("model_reset")
+                .label("Сбросить («первая доступная»)")
+                .on_click(cx.listener(|root: &mut RootView, _, window, cx| {
+                    root.settings
+                        .persist(&root.base, |cfg| cfg.ai_model_path = None);
                     root.settings.sync_select(window, cx);
                     cx.notify();
-                }),
-            ),
+                })),
         );
     }
     card = card.child(row);
@@ -346,8 +392,7 @@ fn repomap_card(root: &mut RootView, cx: &Context<RootView>) -> AppCard {
         .repomap_tool
         .clone()
         .unwrap_or_else(|| DEFAULT_TOOL.to_string());
-    let mut card = card("Карта проекта (тул codemap)")
-        .child(kv_row(cx, "Тул-бинарь:", &tool));
+    let mut card = card("Карта проекта (тул codemap)").child(kv_row(cx, "Тул-бинарь:", &tool));
     if !Path::new(&tool).is_file() {
         card = card.child(
             div()
@@ -356,28 +401,30 @@ fn repomap_card(root: &mut RootView, cx: &Context<RootView>) -> AppCard {
         );
     }
     let mut row = h_flex().gap_2().child(
-        Button::new("repomap_pick_exe").label("Выбрать exe…").on_click(
-            cx.listener(|_root: &mut RootView, _, _, cx| {
+        Button::new("repomap_pick_exe")
+            .label("Выбрать exe…")
+            .on_click(cx.listener(|_root: &mut RootView, _, _, cx| {
                 pick_file(cx, "repomap_pick_exe", |root, path| {
                     log::info!("настройки: тул-бинарь карты проекта: {path}");
-                    root.settings.persist(&root.base, |cfg| cfg.repomap_tool = Some(path));
+                    root.settings
+                        .persist(&root.base, |cfg| cfg.repomap_tool = Some(path));
                 });
-            }),
-        ),
+            })),
     );
     if root.settings.cfg.repomap_tool.is_some() {
         row = row.child(
-            Button::new("repomap_reset").label("Сбросить на дефолт").on_click(
-                cx.listener(|root: &mut RootView, _, _, cx| {
-                    root.settings.persist(&root.base, |cfg| cfg.repomap_tool = None);
+            Button::new("repomap_reset")
+                .label("Сбросить на дефолт")
+                .on_click(cx.listener(|root: &mut RootView, _, _, cx| {
+                    root.settings
+                        .persist(&root.base, |cfg| cfg.repomap_tool = None);
                     cx.notify();
-                }),
-            ),
+                })),
         );
     }
     card.child(row).child(
-        div()
-            .text_color(cx.theme().muted_foreground)
-            .child("agent-tools.exe codemap map --no-cache --tokens 2048 — скелет проекта для модели."),
+        div().text_color(cx.theme().muted_foreground).child(
+            "agent-tools.exe codemap map --no-cache --tokens 2048 — скелет проекта для модели.",
+        ),
     )
 }

@@ -5,10 +5,10 @@
 
 use std::path::Path;
 
-use tauri_plugin_egui::egui;
 use plugin_llama_engine::engine::config::{load_config_early, EngineConfig};
+use tauri_plugin_egui::egui;
 
-use agent_core::config::{self, UiBackend};
+use agent_core::config::{self, TokenCounter, UiBackend};
 use agent_core::tree::repomap::DEFAULT_TOOL;
 
 use super::style;
@@ -29,7 +29,12 @@ pub struct SettingsState {
 impl SettingsState {
     pub fn load(base: &Path) -> Self {
         let cfg = config::load(base);
-        let mut st = Self { ui_backend: cfg.ui_backend, cfg, engine: None, status: None };
+        let mut st = Self {
+            ui_backend: cfg.ui_backend,
+            cfg,
+            engine: None,
+            status: None,
+        };
         st.refresh_engine();
         st
     }
@@ -38,6 +43,11 @@ impl SettingsState {
     fn refresh_engine(&mut self) {
         log::info!("настройки: перечитываю конфиг плагина llama-engine");
         self.engine = Some(load_config_early());
+    }
+
+    /// Выбранный счётчик токенов (AppUi синхронизирует его в Uplink каждый кадр).
+    pub fn token_counter(&self) -> TokenCounter {
+        self.cfg.token_counter
     }
 
     /// Сохранить поле конфига: свежий read-modify-write с диска.
@@ -59,19 +69,23 @@ impl SettingsState {
 
     pub fn draw(&mut self, ctx: &egui::Context, base: &Path) {
         egui::CentralPanel::default().show(ctx, |ui| {
-            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-                self.draw_backend_card(ui, base);
-                ui.add_space(10.0);
-                self.draw_engine_card(ui);
-                ui.add_space(10.0);
-                self.draw_model_card(ui, base);
-                ui.add_space(10.0);
-                self.draw_repomap_card(ui, base);
-                if let Some(status) = &self.status {
-                    ui.add_space(6.0);
-                    ui.label(status);
-                }
-            });
+            egui::ScrollArea::vertical()
+                .auto_shrink(false)
+                .show(ui, |ui| {
+                    self.draw_backend_card(ui, base);
+                    ui.add_space(10.0);
+                    self.draw_counter_card(ui, base);
+                    ui.add_space(10.0);
+                    self.draw_engine_card(ui);
+                    ui.add_space(10.0);
+                    self.draw_model_card(ui, base);
+                    ui.add_space(10.0);
+                    self.draw_repomap_card(ui, base);
+                    if let Some(status) = &self.status {
+                        ui.add_space(6.0);
+                        ui.label(status);
+                    }
+                });
         });
     }
 
@@ -95,6 +109,28 @@ impl SettingsState {
                     }
                 }
             });
+        });
+    }
+
+    /// Карточка «Подсчёт токенов»: словарь, которым считаются числа дерева и
+    /// «Выделено токенов» (решение владельца 05.12.26: дефолт — Gemma, как на
+    /// сайте Gemini). Меняется сразу (persist), без перезапуска; уже
+    /// посчитанные числа сбрасываются — их надо пересчитать кнопкой в тулбаре.
+    fn draw_counter_card(&mut self, ui: &mut egui::Ui, base: &Path) {
+        style::card_frame(ui.ctx()).show(ui, |ui| {
+            ui.heading("Подсчёт токенов");
+            let mut choice = self.cfg.token_counter;
+            for counter in TokenCounter::all() {
+                ui.radio_value(&mut choice, *counter, counter.label());
+            }
+            if choice != self.cfg.token_counter {
+                log::info!("настройки: счётчик токенов — {choice}");
+                self.persist(base, |cfg| cfg.token_counter = choice);
+            }
+            ui.weak(
+                "Gemma 4 — 262k-словарь семейства Gemini, ближе всего к счёту сайта \
+                 (дефолт). o200k — прежний счётчик GPT-4o, занижает относительно Gemini.",
+            );
         });
     }
 
@@ -189,20 +225,31 @@ impl SettingsState {
                 .unwrap_or_else(|| DEFAULT_TOOL.to_string());
             kv_row(ui, "Тул-бинарь:", &tool);
             if !Path::new(&tool).is_file() {
-                ui.label(egui::RichText::new("⚠ файл не найден — AI-подбор не сможет строить карту проекта").color(egui::Color32::LIGHT_RED));
+                ui.label(
+                    egui::RichText::new(
+                        "⚠ файл не найден — AI-подбор не сможет строить карту проекта",
+                    )
+                    .color(egui::Color32::LIGHT_RED),
+                );
             }
             ui.horizontal(|ui| {
                 if ui.button("Выбрать exe…").clicked() {
-                    if let Some(p) = rfd::FileDialog::new().add_filter("exe", &["exe"]).pick_file() {
+                    if let Some(p) = rfd::FileDialog::new()
+                        .add_filter("exe", &["exe"])
+                        .pick_file()
+                    {
                         let p = p.display().to_string();
                         self.persist(base, |cfg| cfg.repomap_tool = Some(p));
                     }
                 }
-                if self.cfg.repomap_tool.is_some() && ui.button("Сбросить на дефолт").clicked() {
+                if self.cfg.repomap_tool.is_some() && ui.button("Сбросить на дефолт").clicked()
+                {
                     self.persist(base, |cfg| cfg.repomap_tool = None);
                 }
             });
-            ui.weak("agent-tools.exe codemap map --no-cache --tokens 2048 — скелет проекта для модели.");
+            ui.weak(
+                "agent-tools.exe codemap map --no-cache --tokens 2048 — скелет проекта для модели.",
+            );
         });
     }
 }

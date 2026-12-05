@@ -31,6 +31,12 @@ impl std::fmt::Display for UiBackend {
     }
 }
 
+/// Счётчик токенов для дерева/«Выделено токенов» (решение владельца 05.12.26:
+/// дефолт — Gemma, «как сайт Gemini»; o200k — прежний счётчик VibeBridge).
+/// Хранение — строкой `"gemma"`/`"o200k"`; SSOT enum и алгоритмы — в
+/// `token-count-tools` (реэкспорт здесь, чтобы конфиг не зависел от UI).
+pub use token_count_tools::Counter as TokenCounter;
+
 /// Настройки, пережидающие перезапуск.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppConfig {
@@ -49,6 +55,10 @@ pub struct AppConfig {
     /// «Настройки» + «Сохранить и перезапустить».
     #[serde(default)]
     pub ui_backend: UiBackend,
+    /// Чем считать токены в дереве/итогах: Gemma (дефолт) или o200k.
+    /// Старые конфиги без поля получают Gemma (serde(default)).
+    #[serde(default)]
+    pub token_counter: TokenCounter,
 }
 
 /// Загрузить конфиг; файла нет — дефолт; битый — дефолт с громким логом
@@ -61,14 +71,20 @@ pub fn load(base: &Path) -> AppConfig {
     let text = match fs::read_to_string(&path) {
         Ok(t) => t,
         Err(e) => {
-            log::error!("конфиг {}: не прочитан ({e}) — используется дефолт", path.display());
+            log::error!(
+                "конфиг {}: не прочитан ({e}) — используется дефолт",
+                path.display()
+            );
             return AppConfig::default();
         }
     };
     match serde_json::from_str::<AppConfig>(&text) {
         Ok(cfg) => cfg,
         Err(e) => {
-            log::error!("конфиг {}: не разобран ({e}) — используется дефолт", path.display());
+            log::error!(
+                "конфиг {}: не разобран ({e}) — используется дефолт",
+                path.display()
+            );
             AppConfig::default()
         }
     }
@@ -81,8 +97,7 @@ pub fn save(base: &Path, cfg: &AppConfig) -> Result<(), String> {
     let text =
         serde_json::to_string_pretty(cfg).map_err(|e| format!("сериализация конфига: {e}"))?;
     fs::write(&tmp, text).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    fs::rename(&tmp, &path)
-        .map_err(|e| format!("{} → {}: {e}", tmp.display(), path.display()))?;
+    fs::rename(&tmp, &path).map_err(|e| format!("{} → {}: {e}", tmp.display(), path.display()))?;
     Ok(())
 }
 
@@ -100,7 +115,10 @@ mod tests {
     #[test]
     fn save_load_roundtrip() {
         let dir = tempdir().unwrap();
-        let cfg = AppConfig { last_project_dir: Some("D:/tmp/proj".to_string()), ..Default::default() };
+        let cfg = AppConfig {
+            last_project_dir: Some("D:/tmp/proj".to_string()),
+            ..Default::default()
+        };
         save(dir.path(), &cfg).unwrap();
         assert_eq!(load(dir.path()), cfg);
         // tmp-файл после атомарной записи не остаётся.
@@ -145,14 +163,79 @@ mod tests {
     #[test]
     fn ui_backend_roundtrip_and_lowercase_serialization() {
         let dir = tempdir().unwrap();
-        let cfg = AppConfig { ui_backend: UiBackend::Gpui, ..Default::default() };
+        let cfg = AppConfig {
+            ui_backend: UiBackend::Gpui,
+            ..Default::default()
+        };
         save(dir.path(), &cfg).unwrap();
         assert_eq!(load(dir.path()).ui_backend, UiBackend::Gpui);
         // В файле значение сериализуется lowercase-строкой (контракт config.json).
         let text = std::fs::read_to_string(dir.path().join(CONFIG_NAME)).unwrap();
-        assert!(text.contains("\"gpui\""), "ожидалась lowercase-сериализация: {text}");
+        assert!(
+            text.contains("\"gpui\""),
+            "ожидалась lowercase-сериализация: {text}"
+        );
         // Display — человекочитаемое имя для логов/настроек.
         assert_eq!(UiBackend::Egui.to_string(), "egui");
         assert_eq!(UiBackend::Gpui.to_string(), "gpui");
+    }
+
+    #[test]
+    fn old_config_without_counter_defaults_to_gemma() {
+        // Конфиг версии без token_counter: поле отсутствует — дефолт Gemma
+        // (решение владельца 05.12.26), прочие значения не теряются.
+        let dir = tempdir().unwrap();
+        std::fs::write(
+            dir.path().join(CONFIG_NAME),
+            r#"{ "last_project_dir": "D:/tmp/proj", "ui_backend": "egui" }"#,
+        )
+        .unwrap();
+        let cfg = load(dir.path());
+        assert_eq!(cfg.token_counter, TokenCounter::Gemma);
+        assert_eq!(cfg.ui_backend, UiBackend::Egui);
+        assert_eq!(cfg.last_project_dir.as_deref(), Some("D:/tmp/proj"));
+    }
+
+    #[test]
+    fn token_counter_roundtrip_and_lowercase_serialization() {
+        let dir = tempdir().unwrap();
+        let cfg = AppConfig {
+            token_counter: TokenCounter::O200k,
+            ..Default::default()
+        };
+        save(dir.path(), &cfg).unwrap();
+        assert_eq!(load(dir.path()).token_counter, TokenCounter::O200k);
+        let text = std::fs::read_to_string(dir.path().join(CONFIG_NAME)).unwrap();
+        assert!(
+            text.contains("\"o200k\""),
+            "ожидалась lowercase-сериализация: {text}"
+        );
+
+        // Переключение обратно — тоже строкой, без чисел/вариантов Rust.
+        let cfg = AppConfig {
+            token_counter: TokenCounter::Gemma,
+            ..Default::default()
+        };
+        save(dir.path(), &cfg).unwrap();
+        let text = std::fs::read_to_string(dir.path().join(CONFIG_NAME)).unwrap();
+        assert!(
+            text.contains("\"gemma\""),
+            "ожидалась lowercase-сериализация: {text}"
+        );
+    }
+
+    #[test]
+    fn unknown_counter_value_falls_back_to_default_config() {
+        // Неизвестное значение поля — конфиг не разобран: дефолт целиком
+        // (молчаливых подмен одного поля нет, ошибка в лог).
+        let dir = tempdir().unwrap();
+        std::fs::write(
+            dir.path().join(CONFIG_NAME),
+            r#"{ "token_counter": "gpt2" }"#,
+        )
+        .unwrap();
+        let cfg = load(dir.path());
+        assert_eq!(cfg, AppConfig::default());
+        assert_eq!(cfg.token_counter, TokenCounter::Gemma);
     }
 }

@@ -5,11 +5,17 @@
 //!
 //! Поправка по смоук-тесту 14.11.26: `metrics.prompt_tokens` движка —
 //! инкрементальные (не-кэшированные) токены, поэтому полный размер промпта
-//! считает ХОСТ — точным токенизатором o200k_base (agent-core tokens.rs).
+//! считает ХОСТ — токенизатором из SSOT (agent-core tokens.rs).
+//!
+//! Счётчик здесь — **o200k сознательно**: потолки [`SAFE_LOOP_CEILING`] и
+//! [`TRIM_TRIGGER`] подобраны и отлажены под прежний счётчик, и это бюджет
+//! ЛОКАЛЬНОГО llama-engine, а не счёт денег на сайте Gemini. Настройка
+//! «Подсчёт токенов» (Gemma/o200k) относится к числам дерева и не двигает
+//! этот бюджет молча — смена режима бюджета была бы отдельной задачей.
 
 use std::collections::HashSet;
 
-use agent_core::tree::tokens;
+use agent_core::tree::tokens::{self, Counter};
 use plugin_llama_engine::engine::llm_types::LlmMessage;
 
 /// Потолок суммы токенов Фазы 1 (n_ctx 8192 − резерв Фазы 2 1024).
@@ -19,11 +25,11 @@ pub const SAFE_LOOP_CEILING: u32 = 7168;
 /// Порог аварийного trim перед Фазой 2 (n_ctx − 640).
 pub const TRIM_TRIGGER: u32 = 7552;
 
-/// Точные токены строки хостовым o200k-токенизатором; энкодер недоступен —
+/// Точные токены строки счётчиком бюджета (o200k); токенизатор недоступен —
 /// консервативный фолбэк «символы/2» (завышает — безопасно для бюджета).
 pub fn count_tokens(text: &str) -> u32 {
     tokens::token_cache()
-        .count_text(text)
+        .count_text(text, Counter::O200k)
         .map(|n| n as u32)
         .unwrap_or((text.chars().count() as u32).div_ceil(2))
 }
@@ -273,15 +279,35 @@ mod tests {
             .map(|s| s.to_string())
             .collect();
         let mut msgs = vec![
-            LlmMessage { role: "system".into(), content: "с".into(), ..Default::default() },
-            LlmMessage { role: "user".into(), content: "у".into(), ..Default::default() },
+            LlmMessage {
+                role: "system".into(),
+                content: "с".into(),
+                ..Default::default()
+            },
+            LlmMessage {
+                role: "user".into(),
+                content: "у".into(),
+                ..Default::default()
+            },
             assistant_with_call(),
             tool_msg("src/report.rs:\n   12 | fn a()\nsrc/csv_writer.rs:"),
-            LlmMessage { role: "assistant".into(), content: "резюме".into(), ..Default::default() },
+            LlmMessage {
+                role: "assistant".into(),
+                content: "резюме".into(),
+                ..Default::default()
+            },
         ];
         assert!(trim_oldest_tool_result(&mut msgs, &valid));
-        assert_eq!(msgs[2].tool_calls.as_ref().map(|t| t.len()), Some(1), "пару не рвать");
-        assert!(msgs[3].content.contains("src/report.rs"), "{}", msgs[3].content);
+        assert_eq!(
+            msgs[2].tool_calls.as_ref().map(|t| t.len()),
+            Some(1),
+            "пару не рвать"
+        );
+        assert!(
+            msgs[3].content.contains("src/report.rs"),
+            "{}",
+            msgs[3].content
+        );
         assert!(msgs[3].content.contains("сокращено"));
         assert_eq!(msgs[4].content, "резюме", "хвост не тронут");
         assert_eq!(msgs[3].role, "tool");
@@ -309,7 +335,9 @@ mod tests {
 
     #[test]
     fn overflow_markers_match_error_text() {
-        assert!(looks_like_overflow("error: context length is 8192 but prompt is 9000"));
+        assert!(looks_like_overflow(
+            "error: context length is 8192 but prompt is 9000"
+        ));
         assert!(looks_like_overflow("HTTP 400 Bad Request"));
         assert!(looks_like_overflow("prompt too long: n_ctx exceeded"));
         assert!(!looks_like_overflow("connection refused"));
@@ -327,7 +355,11 @@ mod tests {
     #[test]
     fn tool_call_construction_smoke() {
         // гарантия: ToolCall в тестах собирается в OpenAI-форму без паники
-        let c = ToolCall { id: "t1".into(), name: "find_files".into(), arguments: "{}".into() };
+        let c = ToolCall {
+            id: "t1".into(),
+            name: "find_files".into(),
+            arguments: "{}".into(),
+        };
         assert_eq!(c.name, "find_files");
     }
 

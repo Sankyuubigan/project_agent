@@ -1,18 +1,22 @@
-//! Подсчёт токенов (tiktoken o200k) с кэшем по ключу `(path, mtime, size)`.
+//! Подсчёт токенов — тонкий фасад над SSOT-крейтом `token-count-tools`
+//! (тот же крейт, что у CLI `agent-tools tokens`; см. `tools/README.md`).
 //!
-//! Энкодер o200k (GPT-4o-класс, PRP 13.11.26): прежний gpt2/r50k — энкодер
-//! 2020 года, заметно завышал счёт для современных моделей и чатов.
+//! Здесь остаётся только host-специфика: кэш по ключу `(path, counter)` и
+//! формат отображения (`spaced`, порог дерева). Алгоритмы счёта — в крейте:
+//! - [`Counter::Gemma`] — 262k, словарь семейства Gemini (дефолт в настройках);
+//! - [`Counter::O200k`] — прежний счётчик VibeBridge (GPT-4o-класс).
 //!
-//! Энкодер — глобальный `OnceLock` (инициализация ~сотни мс, делается один раз).
 //! Кэш — глобальный `Mutex<HashMap>`; повторный подсчёт неизменённого файла
-//! мгновенен (вердикт спеца №5).
+//! мгновенен. Ключ включает счётчик: переключение режима в настройках не
+//! отдаёт числа чужого словаря.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
+use std::sync::OnceLock;
 use std::time::SystemTime;
 
-use tiktoken_rs::CoreBPE;
+pub use token_count_tools::{normalize_newlines, Counter, TokenCount};
 
 /// Порог отображения токенов ОДНОГО файла (порт file_processing.py; в старой
 /// версии применялся в treeview_scanner.py): файл с бо́льшим числом токенов
@@ -33,20 +37,6 @@ pub fn spaced(n: usize) -> String {
     out
 }
 
-/// Энкодер o200k: None, если инициализация не удалась (ошибка — в лог).
-fn encoder() -> Option<&'static CoreBPE> {
-    static ENCODER: OnceLock<Option<CoreBPE>> = OnceLock::new();
-    ENCODER
-        .get_or_init(|| match tiktoken_rs::o200k_base() {
-            Ok(bpe) => Some(bpe),
-            Err(e) => {
-                log::error!("инициализация tiktoken o200k не удалась: {e}");
-                None
-            }
-        })
-        .as_ref()
-}
-
 /// Ключ кэша: (mtime, size).
 #[derive(Clone, Copy)]
 struct Stamp {
@@ -54,9 +44,12 @@ struct Stamp {
     size: u64,
 }
 
+/// Запись кэша: один файл мог быть посчитан разными счётчиками.
+#[derive(Default)]
 struct Cached {
-    stamp: Stamp,
-    tokens: Option<usize>,
+    stamp: Option<Stamp>,
+    /// Токены по счётчику (None — файл не текстовый/не читается как UTF-8).
+    by_counter: HashMap<Counter, Option<usize>>,
 }
 
 /// Кэш подсчёта токенов.
@@ -65,41 +58,74 @@ pub struct TokenCache {
 }
 
 impl TokenCache {
-    /// Токены файла. `Ok(None)` — файл не текстовый для подсчёта (слишком
-    /// большой/не читается как UTF-8), ошибка чтения — `Err`.
-    pub fn count_file(&self, path: &Path) -> Result<Option<usize>, String> {
+    /// Токены файла выбранным счётчиком. `Ok(None)` — файл не текстовый для
+    /// подсчёта (слишком большой/не читается как UTF-8), ошибка чтения — `Err`.
+    pub fn count_file(&self, path: &Path, counter: Counter) -> Result<Option<usize>, String> {
         let meta = std::fs::metadata(path).map_err(|e| format!("{path:?}: {e}"))?;
         let stamp = Stamp {
             mtime: meta.modified().map_err(|e| format!("{path:?}: {e}"))?,
             size: meta.len(),
         };
 
-        if let Some(cached) = self.map.lock().unwrap_or_else(|p| p.into_inner()).get(path) {
-            if cached.stamp.mtime == stamp.mtime && cached.stamp.size == stamp.size {
-                return Ok(cached.tokens);
+        {
+            let map = self.lock();
+            if let Some(cached) = map.get(path) {
+                if cached.stamp_is(stamp) {
+                    if let Some(tokens) = cached.by_counter.get(&counter) {
+                        return Ok(*tokens);
+                    }
+                }
             }
         }
 
         if stamp.size > super::scanner::MAX_FILE_SIZE_BYTES {
-            self.remember(path, stamp, None);
+            self.remember(path, stamp, counter, None);
             return Ok(None);
         }
 
         let text = std::fs::read_to_string(path)
             .map_err(|e| format!("{path:?}: не UTF-8 или не читается: {e}"))?;
-        let tokens = encoder().map(|bpe| bpe.encode_ordinary(&text).len());
-        self.remember(path, stamp, tokens);
+        let tokens = match counter.count_text_normalized(&text) {
+            Ok(count) => Some(count.tokens),
+            Err(e) => {
+                log::error!("токены {path:?} ({counter}): {e}");
+                None
+            }
+        };
+        self.remember(path, stamp, counter, tokens);
         Ok(tokens)
     }
 
-    /// Токены строки (буфер обмена/черновик), без кэша.
-    pub fn count_text(&self, text: &str) -> Option<usize> {
-        encoder().map(|bpe| bpe.encode_ordinary(text).len())
+    /// Токены строки выбранным счётчиком (буфер обмена/черновик), без кэша.
+    pub fn count_text(&self, text: &str, counter: Counter) -> Option<usize> {
+        match counter.count_text_normalized(text) {
+            Ok(count) => Some(count.tokens),
+            Err(e) => {
+                log::error!("токены текста ({counter}): {e}");
+                None
+            }
+        }
     }
 
-    fn remember(&self, path: &Path, stamp: Stamp, tokens: Option<usize>) {
-        let mut map = self.map.lock().unwrap_or_else(|p| p.into_inner());
-        map.insert(path.to_path_buf(), Cached { stamp, tokens });
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<PathBuf, Cached>> {
+        self.map.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn remember(&self, path: &Path, stamp: Stamp, counter: Counter, tokens: Option<usize>) {
+        let mut map = self.lock();
+        let entry = map.entry(path.to_path_buf()).or_default();
+        if !entry.stamp_is(stamp) {
+            // Файл изменился — старые числа всех счётчиков недействительны.
+            entry.by_counter.clear();
+            entry.stamp = Some(stamp);
+        }
+        entry.by_counter.insert(counter, tokens);
+    }
+}
+
+impl Cached {
+    fn stamp_is(&self, stamp: Stamp) -> bool {
+        matches!(self.stamp, Some(s) if s.mtime == stamp.mtime && s.size == stamp.size)
     }
 }
 

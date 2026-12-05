@@ -7,13 +7,17 @@ description = "Ядро VibeBridge: парсер/аплаер «Умного Mar
 [dependencies]
 # Крейты без C-компоненты (анти-`cl.exe D8050`, вердикт спеца №5).
 log = "0.4"
-tiktoken-rs = "0.7"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # SSOT упаковки выбранных файлов в текст (сканер/структура/<<<FILE>>>-блоки).
 # Ядро живёт в cross-app-plugins/tools/context-pack-tools; здесь — тонкие фасады
 # `tree::{scanner,structure,prompt}` для сохранения импортов UI.
 context-pack-tools = { path = "../../../cross-app-plugins/tools/context-pack-tools" }
+# SSOT подсчёта токенов (тот же крейт, что у CLI `agent-tools tokens`):
+# `tree/tokens.rs` — тонкий фасад с host-кэшем. Фича `o200k` — второй счётчик
+# для настройки «прежний» (tiktoken встроен в крейт, не в хост); `serde` —
+# хранение выбранного счётчика в config.json.
+token-count-tools = { path = "../../../cross-app-plugins/tools/token-count-tools", features = ["o200k", "serde"] }
 
 [dev-dependencies]
 tempfile = "3"

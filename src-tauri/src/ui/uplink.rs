@@ -8,15 +8,15 @@ use std::sync::mpsc::Sender;
 use tauri_plugin_egui::egui;
 
 use agent_core::tree::prompt::{
-    pack, PackRequest, StructureMode, CHANGES_FILE, InstructionSlot, PLAN_FILE,
+    pack, InstructionSlot, PackRequest, StructureMode, CHANGES_FILE, PLAN_FILE,
 };
 use agent_core::tree::scanner::{FileEntry, FileStatus, ScanOutput};
-use agent_core::tree::tokens::spaced;
+use agent_core::tree::tokens::{spaced, Counter};
 
 use super::draft_view::DraftState;
 use super::style;
-use super::uplink_text::{normalize_ai_path, truncate_for_status};
 use super::tree_widget::TreeData;
+use super::uplink_text::{normalize_ai_path, truncate_for_status};
 use crate::clipboard;
 use crate::worker::Command;
 
@@ -38,6 +38,8 @@ pub struct UplinkState {
     plan: InstructionSlot,
     /// Выключен — отмеченные файлы не входят в промпт; галочки дерева не снимаются.
     include_selected: bool,
+    /// Счётчик токенов (из настроек): каким словарём посчитаны числа в дереве.
+    counter: Counter,
     status: Option<String>,
 }
 
@@ -54,8 +56,23 @@ impl UplinkState {
             changes: InstructionSlot::new(true),
             plan: InstructionSlot::new(false),
             include_selected: true,
+            counter: Counter::default(),
             status: None,
         }
+    }
+
+    /// Сменить счётчик (настройки): числа другого словаря невалидны — чистим,
+    /// пересчёт — кнопкой «Посчитать токены».
+    pub fn set_counter(&mut self, counter: Counter) {
+        if self.counter == counter {
+            return;
+        }
+        self.counter = counter;
+        self.tokens.clear();
+        self.status = Some(format!(
+            "счётчик — {}; нажми «Посчитать токены», чтобы пересчитать",
+            counter.label()
+        ));
     }
 
     /// Текущая папка проекта (для Downlink: применяем правки к ней же).
@@ -76,7 +93,9 @@ impl UplinkState {
         self.checked.clear();
         self.tokens.clear();
         self.status = Some(format!("сканирую {}…", root.display()));
-        if let Err(e) = tx.send(Command::Scan { root: root.to_path_buf() }) {
+        if let Err(e) = tx.send(Command::Scan {
+            root: root.to_path_buf(),
+        }) {
             log::error!("команда скана не отправлена: {e}");
             self.status = Some("скан не запустился (воркер мёртв?) — см. лог".to_string());
         }
@@ -107,9 +126,14 @@ impl UplinkState {
         self.status = None;
     }
 
-    /// Событие воркера: токены одного файла посчитаны.
-    pub fn on_tokens(&mut self, root: &Path, rel: &str, count: Option<usize>) {
+    /// Событие воркера: токены одного файла посчитаны. Число чужого счётчика
+    /// (режим переключили, пока воркер считал) отбрасываем — в дереве не
+    /// смешиваются числа разных словарей.
+    pub fn on_tokens(&mut self, root: &Path, rel: &str, count: Option<usize>, counter: Counter) {
         if self.root.as_deref() != Some(root) {
+            return;
+        }
+        if counter != self.counter {
             return;
         }
         match count {
@@ -194,11 +218,17 @@ impl UplinkState {
         );
         let n = selected.len();
         self.status = Some(if n == 0 {
-            format!("ИИ не выбрал файлов: {}", truncate_for_status(reasoning, 160))
+            format!(
+                "ИИ не выбрал файлов: {}",
+                truncate_for_status(reasoning, 160)
+            )
         } else if added == 0 {
             format!("ИИ подтвердил уже отмеченные ({n})")
         } else {
-            format!("ИИ отметил {added} из {n}: {}", truncate_for_status(reasoning, 160))
+            format!(
+                "ИИ отметил {added} из {n}: {}",
+                truncate_for_status(reasoning, 160)
+            )
         });
     }
 
@@ -226,14 +256,14 @@ impl UplinkState {
                 self.draw_copy_row(ui, base, draft);
             });
 
-        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            match (&mut self.tree, &self.scan) {
+        egui::ScrollArea::vertical()
+            .auto_shrink(false)
+            .show(ui, |ui| match (&mut self.tree, &self.scan) {
                 (Some(tree), Some(scan)) => tree.draw(ui, scan, &mut self.checked, &self.tokens),
                 _ => {
                     ui.weak("Выбери папку проекта — появится дерево файлов.");
                 }
-            }
-        });
+            });
     }
 
     fn draw_root_row(&mut self, ui: &mut egui::Ui, base: &Path, tx: &Sender<Command>) {
@@ -257,10 +287,8 @@ impl UplinkState {
         match &self.root {
             Some(root) => {
                 ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(root.display().to_string()).monospace(),
-                    )
-                    .truncate(),
+                    egui::Label::new(egui::RichText::new(root.display().to_string()).monospace())
+                        .truncate(),
                 );
             }
             None => {
@@ -301,9 +329,16 @@ impl UplinkState {
     }
 
     fn request_tokens(&mut self, tx: &Sender<Command>) {
-        let Some(root) = self.root.clone() else { return };
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        let counter = self.counter;
         for rel in &self.checked {
-            if let Err(e) = tx.send(Command::Tokens { root: root.clone(), rel: rel.clone() }) {
+            if let Err(e) = tx.send(Command::Tokens {
+                root: root.clone(),
+                rel: rel.clone(),
+                counter,
+            }) {
                 log::error!("запрос токенов не отправлен: {e}");
             }
         }
@@ -311,7 +346,11 @@ impl UplinkState {
 
     fn draw_total_tokens(&mut self, ui: &mut egui::Ui) {
         let total: usize = self.checked.iter().filter_map(|r| self.tokens.get(r)).sum();
-        let counted = self.checked.iter().filter(|r| self.tokens.contains_key(*r)).count();
+        let counted = self
+            .checked
+            .iter()
+            .filter(|r| self.tokens.contains_key(*r))
+            .count();
         let missing = self.checked.len().saturating_sub(counted);
         // Сумма выделения — без порога, как в старой версии
         // (treeview_logic.py update_selected_tokens_display): порог касается
@@ -320,6 +359,8 @@ impl UplinkState {
         if missing > 0 {
             text.push_str(&format!(" (+{missing} не посчитано)"));
         }
+        // Подпись счётчика: числа в дереве без неё не отличить от другого словаря.
+        text.push_str(&format!(" · {}", self.counter.name()));
         ui.label(text);
     }
 
@@ -360,7 +401,11 @@ impl UplinkState {
 
         // Режим структуры: без корня структура невозможна (пустой Path сканировал
         // бы cwd), поэтому при root=None принудительно None.
-        let structure = match (self.root.as_ref(), self.structure_checked, self.structure_all) {
+        let structure = match (
+            self.root.as_ref(),
+            self.structure_checked,
+            self.structure_all,
+        ) {
             (Some(_), true, true) => StructureMode::All,
             (Some(_), true, false) => StructureMode::Selected,
             _ => StructureMode::None,
@@ -474,4 +519,3 @@ impl UplinkState {
         }
     }
 }
-

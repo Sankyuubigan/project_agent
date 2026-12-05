@@ -12,7 +12,7 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::sync::Arc;
 
 use agent_core::tree::scanner::{self, ScanOutput};
-use agent_core::tree::tokens::token_cache;
+use agent_core::tree::tokens::{token_cache, Counter};
 
 use crate::ai_pick;
 
@@ -21,7 +21,12 @@ pub enum Command {
     /// Просканировать папку проекта.
     Scan { root: PathBuf },
     /// Посчитать токены одного файла (событие на файл — прогрессивный UI).
-    Tokens { root: PathBuf, rel: String },
+    /// `counter` — выбранный в настройках счётчик (Gemma по умолчанию).
+    Tokens {
+        root: PathBuf,
+        rel: String,
+        counter: Counter,
+    },
     /// AI-подбор файлов под черновик. `cancel` создаёт UI и живёт в нём:
     /// кнопка «Отменить» поднимает флаг напрямую (минуя командный канал).
     /// `project_paths` — selectable-пути скана UI: источник истинности тулов
@@ -36,14 +41,34 @@ pub enum Command {
 
 /// Событие воркер → UI.
 pub enum Event {
-    Scanned { root: PathBuf, out: ScanOutput },
-    Tokens { root: PathBuf, rel: String, count: Option<usize> },
+    Scanned {
+        root: PathBuf,
+        out: ScanOutput,
+    },
+    /// `counter` возвращается эхом: UI отбросит число, если режим уже
+    /// переключили (иначе старое число другого словаря попадёт в дерево).
+    Tokens {
+        root: PathBuf,
+        rel: String,
+        count: Option<usize>,
+        counter: Counter,
+    },
     /// Промежуточный статус AI-подбора (прогресс в строке статуса).
-    AiStatus { root: PathBuf, msg: String },
+    AiStatus {
+        root: PathBuf,
+        msg: String,
+    },
     /// AI-подбор готов: сырые предложенные пути (валидация — на стороне UI).
-    AiPicked { root: PathBuf, selected: Vec<String>, reasoning: String },
+    AiPicked {
+        root: PathBuf,
+        selected: Vec<String>,
+        reasoning: String,
+    },
     /// AI-подбор не удался; текст — для строки статуса.
-    AiPickFailed { root: PathBuf, msg: String },
+    AiPickFailed {
+        root: PathBuf,
+        msg: String,
+    },
 }
 
 /// Запустить воркер-поток; вернуть UI-сторону каналов. `base` — папка exe:
@@ -81,16 +106,26 @@ fn worker_loop(rx: Receiver<Command>, tx: Sender<Event>, base: PathBuf) {
                 );
                 let _ = tx.send(Event::Scanned { root, out });
             }
-            Command::Tokens { root, rel } => {
+            Command::Tokens { root, rel, counter } => {
                 let count = token_cache()
-                    .count_file(&root.join(&rel))
+                    .count_file(&root.join(&rel), counter)
                     .unwrap_or_else(|e| {
-                        log::warn!("токены {rel}: {e}");
+                        log::warn!("токены {rel} ({counter}): {e}");
                         None
                     });
-                let _ = tx.send(Event::Tokens { root, rel, count });
+                let _ = tx.send(Event::Tokens {
+                    root,
+                    rel,
+                    count,
+                    counter,
+                });
             }
-            Command::PickFiles { root, draft, cancel, project_paths } => {
+            Command::PickFiles {
+                root,
+                draft,
+                cancel,
+                project_paths,
+            } => {
                 if ai_active.swap(true, Ordering::SeqCst) {
                     log::warn!("ai-pick: уже идёт — новая команда отброшена");
                     let _ = tx.send(Event::AiPickFailed {
@@ -115,10 +150,20 @@ fn worker_loop(rx: Receiver<Command>, tx: Sender<Event>, base: PathBuf) {
                             let tx = pick_tx.clone();
                             let root = pick_root.clone();
                             move |msg: String| {
-                                let _ = tx.send(Event::AiStatus { root: root.clone(), msg });
+                                let _ = tx.send(Event::AiStatus {
+                                    root: root.clone(),
+                                    msg,
+                                });
                             }
                         };
-                        match ai_pick::pick_files(&pick_root, &pick_base, &pick_paths, &draft, cancel, &status) {
+                        match ai_pick::pick_files(
+                            &pick_root,
+                            &pick_base,
+                            &pick_paths,
+                            &draft,
+                            cancel,
+                            &status,
+                        ) {
                             Ok(out) => {
                                 log::info!("ai-pick: готово, файлов {}", out.selected.len());
                                 let _ = pick_tx.send(Event::AiPicked {
@@ -129,7 +174,10 @@ fn worker_loop(rx: Receiver<Command>, tx: Sender<Event>, base: PathBuf) {
                             }
                             Err(e) => {
                                 log::error!("ai-pick: {e}");
-                                let _ = pick_tx.send(Event::AiPickFailed { root: pick_root, msg: e });
+                                let _ = pick_tx.send(Event::AiPickFailed {
+                                    root: pick_root,
+                                    msg: e,
+                                });
                             }
                         }
                         // Снять активность ДО терминального события: UI,

@@ -118,6 +118,10 @@ impl AppUi {
         }
         ctx.request_repaint_after(IDLE_REPAINT);
 
+        // Счётчик токенов из настроек — в Uplink до обработки событий: число,
+        // посчитанное старым словарём, не должно просочиться в дерево.
+        self.uplink.set_counter(self.settings.token_counter());
+
         self.poll_events();
         self.draft.flush_if_dirty();
 
@@ -159,9 +163,18 @@ impl AppUi {
         while let Ok(ev) = self.event_rx.try_recv() {
             match ev {
                 Event::Scanned { root, out } => self.uplink.on_scanned(&root, out),
-                Event::Tokens { root, rel, count } => self.uplink.on_tokens(&root, &rel, count),
+                Event::Tokens {
+                    root,
+                    rel,
+                    count,
+                    counter,
+                } => self.uplink.on_tokens(&root, &rel, count, counter),
                 Event::AiStatus { root, msg } => self.uplink.on_ai_status(&root, &msg),
-                Event::AiPicked { root, selected, reasoning } => {
+                Event::AiPicked {
+                    root,
+                    selected,
+                    reasoning,
+                } => {
                     self.uplink.on_ai_picked(&root, &selected, &reasoning);
                     self.draft.on_ai_finished(&root);
                 }
@@ -181,7 +194,8 @@ impl AppUi {
             .resizable(true)
             .show(ctx, |ui| {
                 style::card_frame(ui.ctx()).show(ui, |ui| {
-                    self.uplink.draw(ui, &self.paths.base, &self.cmd_tx, &self.draft);
+                    self.uplink
+                        .draw(ui, &self.paths.base, &self.cmd_tx, &self.draft);
                 });
             });
 

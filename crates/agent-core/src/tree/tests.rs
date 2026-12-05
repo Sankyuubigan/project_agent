@@ -8,9 +8,7 @@ use std::path::Path;
 
 use tempfile::tempdir;
 
-use super::prompt::{
-    instruction_path, load_instruction, CHANGES_FILE, InstructionSlot, PLAN_FILE,
-};
+use super::prompt::{instruction_path, load_instruction, InstructionSlot, CHANGES_FILE, PLAN_FILE};
 
 #[test]
 fn instruction_missing_file_is_error() {
@@ -57,24 +55,33 @@ fn instruction_slot_loads_doc_file() {
 
 #[test]
 fn token_cache_counts_text_and_file() {
-    use super::tokens::token_cache;
+    use super::tokens::{token_cache, Counter};
 
     let root = tempdir().unwrap();
     let path = root.path().join("t.txt");
-    fs::write(&path, "hello world, this is a token counting test\n").unwrap();
+    // Смесь кода и русского: счётчики эталонно расходятся (Gemma 22 / o200k 21).
+    let text = "fn main() { println!(\"hello\"); }\nСодержимое выбранных файлов: Привет, мир!";
+    fs::write(&path, text).unwrap();
 
     let cache = token_cache();
     let first = cache
-        .count_file(&path)
+        .count_file(&path, Counter::Gemma)
         .unwrap()
         .expect("файл маленький — токены есть");
-    assert!(first > 0);
+    assert_eq!(first, 22);
     // Повторный вызов идёт по кэшу (mtime/size не менялись).
-    let second = cache.count_file(&path).unwrap().unwrap();
+    let second = cache.count_file(&path, Counter::Gemma).unwrap().unwrap();
     assert_eq!(first, second);
 
-    let text_tokens = cache
-        .count_text("hello world, this is a token counting test\n")
-        .unwrap();
+    let text_tokens = cache.count_text(text, Counter::Gemma).unwrap();
     assert_eq!(text_tokens, first);
+
+    // Второй счётчик по тому же неизменённому файлу — свой кэш-слот.
+    let o200k = cache.count_file(&path, Counter::O200k).unwrap().unwrap();
+    assert_eq!(o200k, 21);
+    // Кэш одного счётчика не подменяет другой.
+    assert_eq!(
+        cache.count_file(&path, Counter::Gemma).unwrap().unwrap(),
+        first
+    );
 }

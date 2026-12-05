@@ -13,18 +13,18 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::Duration;
 
+use super::main_state::MainState;
+use super::{logs_view, main_view, settings_view};
+use crate::worker::{Command, Event};
 use agent_core::config;
 use my_gpui_kit::component::input::InputEvent;
 use my_gpui_kit::component::tree::TreeEvent;
 use my_gpui_kit::component::ActiveTheme;
 use my_gpui_kit::llama_settings::wire_model_select;
 use my_gpui_kit::{
-    AppShell, AppTab, Context, IntoElement, ParentElement as _, Render, ThemeMode, Window,
-    setup_theme,
+    setup_theme, AppShell, AppTab, Context, IntoElement, ParentElement as _, Render, ThemeMode,
+    Window,
 };
-use super::main_state::MainState;
-use super::{logs_view, main_view, settings_view};
-use crate::worker::{Command, Event};
 
 /// Вкладки верхней панели. Соответствие индексам TabBar — единый источник.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,18 +84,24 @@ impl RootView {
         let response_entity = main.response.clone();
         let tree_entity = main.tree_state.clone();
         let mut subscriptions = vec![
-            cx.subscribe(&prompt_entity, |this: &mut Self, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) {
-                    let text = this.main.prompt.read(cx).value().as_ref().to_string();
-                    this.main.draft.set_prompt(text);
-                }
-            }),
-            cx.subscribe(&response_entity, |this: &mut Self, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) {
-                    let text = this.main.response.read(cx).value().as_ref().to_string();
-                    this.main.downlink.response = text;
-                }
-            }),
+            cx.subscribe(
+                &prompt_entity,
+                |this: &mut Self, _, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        let text = this.main.prompt.read(cx).value().as_ref().to_string();
+                        this.main.draft.set_prompt(text);
+                    }
+                },
+            ),
+            cx.subscribe(
+                &response_entity,
+                |this: &mut Self, _, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        let text = this.main.response.read(cx).value().as_ref().to_string();
+                        this.main.downlink.response = text;
+                    }
+                },
+            ),
         ];
         // Раскрытие из библиотечных путей (клик мимо ListItem-контента,
         // клавиатура): синхронизируем наш set и пересобираем дерево.
@@ -106,7 +112,9 @@ impl RootView {
                     TreeEvent::Expanded(id) => (id, true),
                     TreeEvent::Collapsed(id) => (id, false),
                 };
-                let Some(rel) = id.strip_prefix("dir_") else { return };
+                let Some(rel) = id.strip_prefix("dir_") else {
+                    return;
+                };
                 if opened {
                     this.main.uplink.expanded.insert(rel.to_string());
                 } else {
@@ -114,7 +122,11 @@ impl RootView {
                 }
                 log::info!(
                     "дерево (lib): {} {rel}",
-                    if opened { "раскрыто" } else { "свёрнуто" }
+                    if opened {
+                        "раскрыто"
+                    } else {
+                        "свёрнуто"
+                    }
                 );
                 this.main.rebuild_tree_items(cx);
                 cx.notify();
@@ -125,11 +137,14 @@ impl RootView {
         // on_pick); None = «Первая доступная» (ai_model_path = None).
         // Отсутствующий на диске GGUF в Select disabled, но проверку дублируем.
         if let Some(select) = settings.select.clone() {
-            subscriptions.push(wire_model_select(&select, cx, |this: &mut Self, picked, cx| {
-                match picked {
+            subscriptions.push(wire_model_select(
+                &select,
+                cx,
+                |this: &mut Self, picked, cx| match picked {
                     None => {
                         log::info!("настройки: модель — первая доступная из списка плагина");
-                        this.settings.persist(&this.base, |cfg| cfg.ai_model_path = None);
+                        this.settings
+                            .persist(&this.base, |cfg| cfg.ai_model_path = None);
                         cx.notify();
                     }
                     Some(v) => {
@@ -142,8 +157,8 @@ impl RootView {
                         }
                         cx.notify();
                     }
-                }
-            }));
+                },
+            ));
         }
 
         // Drain событий воркера: mpsc-канал не асинхронный — поллим каждые
@@ -184,6 +199,12 @@ impl RootView {
 
 impl Render for RootView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Счётчик токенов из настроек — в Uplink каждый кадр: смена режима
+        // сбрасывает числа чужого словаря (пересчёт — кнопкой «Посчитать токены»).
+        self.main
+            .uplink
+            .set_counter(self.settings.cfg.token_counter);
+
         // Вкладки-кнопки AppShell: активная залита primary (паритет шапки).
         let tab = |id: &'static str, label: &'static str, tab: Tab| {
             let mut t = AppTab::new(id, label);
@@ -196,24 +217,35 @@ impl Render for RootView {
             }))
         };
         // Подпись toggle — СЛЕДУЮЩАЯ тема (паритет прежней шапки).
-        let theme_label = if self.dark { "☀ Светлая" } else { "🌙 Тёмная" };
+        let theme_label = if self.dark {
+            "☀ Светлая"
+        } else {
+            "🌙 Тёмная"
+        };
 
         AppShell::new("VibeBridge — GPUI-фронтенд")
             .tab(tab("tab_main", "Главная", Tab::Main))
             .tab(tab("tab_logs", "Логи", Tab::Logs))
             .tab(tab("tab_settings", "Настройки", Tab::Settings))
-            .theme_toggle(theme_label, cx.listener(|this: &mut Self, _, _, cx| {
-                this.dark = !this.dark;
-                if this.dark {
-                    setup_theme(ThemeMode::Dark, cx);
-                } else {
-                    setup_theme(ThemeMode::Light, cx);
-                }
-                log::info!(
-                    "GPUI: тема — {}",
-                    if this.dark { "тёмная" } else { "светлая" }
-                );
-            }))
+            .theme_toggle(
+                theme_label,
+                cx.listener(|this: &mut Self, _, _, cx| {
+                    this.dark = !this.dark;
+                    if this.dark {
+                        setup_theme(ThemeMode::Dark, cx);
+                    } else {
+                        setup_theme(ThemeMode::Light, cx);
+                    }
+                    log::info!(
+                        "GPUI: тема — {}",
+                        if this.dark {
+                            "тёмная"
+                        } else {
+                            "светлая"
+                        }
+                    );
+                }),
+            )
             // Содержимое активной вкладки (AppShell сам даёт flex_1 + hidden).
             .child(match self.tab {
                 Tab::Main => main_view::render(self, cx),

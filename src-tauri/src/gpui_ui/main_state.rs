@@ -104,19 +104,32 @@ impl MainState {
     /// Маршрутизация события воркера в секции; структура дерева пересобирается
     /// на новый скан (ai_picked/check-изменения tree не требуют — снапшот
     /// строк собирается заново на каждом render).
-    fn on_worker_event(&mut self, ev: &Event, cx: &mut Context<crate::gpui_ui::root_view::RootView>) {
+    fn on_worker_event(
+        &mut self,
+        ev: &Event,
+        cx: &mut Context<crate::gpui_ui::root_view::RootView>,
+    ) {
         match ev {
             Event::Scanned { root, out } => {
                 self.uplink.on_scanned(root, out.clone());
                 self.rebuild_tree_items(cx);
             }
-            Event::Tokens { root, rel, count } => {
-                self.uplink.on_tokens(root, rel, *count);
+            Event::Tokens {
+                root,
+                rel,
+                count,
+                counter,
+            } => {
+                self.uplink.on_tokens(root, rel, *count, *counter);
             }
             Event::AiStatus { root, msg } => {
                 self.uplink.on_ai_status(root, msg);
             }
-            Event::AiPicked { root, selected, reasoning } => {
+            Event::AiPicked {
+                root,
+                selected,
+                reasoning,
+            } => {
                 self.uplink.on_ai_picked(root, selected, reasoning);
                 self.draft.on_ai_finished(root);
             }
@@ -128,10 +141,7 @@ impl MainState {
     }
 
     /// Пересобрать TreeItem-структуру по текущему скану (или заглушку).
-    pub fn rebuild_tree_items(
-        &mut self,
-        cx: &mut Context<crate::gpui_ui::root_view::RootView>,
-    ) {
+    pub fn rebuild_tree_items(&mut self, cx: &mut Context<crate::gpui_ui::root_view::RootView>) {
         let items = match &self.uplink.scan() {
             Some(scan) => tree_items::build_tree_items(scan, &self.uplink.expanded),
             None => vec![TreeItem::new(
